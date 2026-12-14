@@ -1,0 +1,571 @@
+import { useCallback, useEffect, useState } from 'react'
+import type { FormEvent } from 'react'
+import {
+  FiAlertCircle,
+  FiArrowLeft,
+  FiArrowRight,
+  FiCheck,
+  FiClock,
+  FiCompass,
+  FiHome,
+  FiMapPin,
+  FiNavigation,
+  FiPhone,
+  FiRefreshCw,
+  FiShield,
+  FiTruck,
+} from 'react-icons/fi'
+import { Link, useNavigate } from 'react-router-dom'
+import { api, getApiError } from '../api/client'
+import { getAuthToken } from '../context/authStorage'
+import { useAuth } from '../hooks/useAuth'
+
+type BedPool = {
+  id: number
+  hospital_id: number
+  bed_type: 'GENERAL' | 'ICU' | 'EMERGENCY' | 'OXYGEN'
+  total_count: number
+  available_count: number
+  reserved_count: number
+  occupied_count: number
+  status: string
+}
+
+type EmergencyHospital = {
+  id: number
+  hospital_name: string
+  address: string
+  city: string
+  phone_no: string
+  latitude: number | string
+  longitude: number | string
+  distanceKm: number | null
+  beds: BedPool[]
+  bedSummary: {
+    totalAvailable: number
+    totalReserved: number
+    totalOccupied: number
+  }
+}
+
+type MyEmergencyBooking = {
+  id: number
+  patient_name: string
+  emergency_type: string
+  bed_type: string
+  status: string
+  hospital_name?: string
+  vehicle_number?: string
+  created_at: string
+}
+
+const BED_TYPES: Array<{ value: 'EMERGENCY' | 'ICU' | 'OXYGEN' | 'GENERAL'; label: string }> = [
+  { value: 'EMERGENCY', label: 'Emergency Bay' },
+  { value: 'ICU', label: 'ICU Intensive Care' },
+  { value: 'OXYGEN', label: 'Oxygen Support Bed' },
+  { value: 'GENERAL', label: 'General IPD Ward' },
+]
+
+export function EmergencyBookingPage() {
+  const { user } = useAuth()
+  const navigate = useNavigate()
+
+  const [hospitals, setHospitals] = useState<EmergencyHospital[]>([])
+  const [myBookings, setMyBookings] = useState<MyEmergencyBooking[]>([])
+  const [selectedHospital, setSelectedHospital] = useState<EmergencyHospital | null>(null)
+  const [selectedBedType, setSelectedBedType] = useState<'GENERAL' | 'ICU' | 'EMERGENCY' | 'OXYGEN'>('EMERGENCY')
+  const [onlyAvailable, setOnlyAvailable] = useState(true)
+
+  const [userCoords, setUserCoords] = useState<{ lat: number; lng: number }>({
+    lat: 23.5204,
+    lng: 87.3119,
+  })
+  const [locating, setLocating] = useState(false)
+
+  // Pre-admission emergency form fields
+  const [patientName, setPatientName] = useState(user?.name || '')
+  const [age, setAge] = useState('')
+  const [gender, setGender] = useState('male')
+  const [contactPhone, setContactPhone] = useState('')
+  const [emergencyType, setEmergencyType] = useState('Cardiac / Chest Pain')
+  const [symptoms, setSymptoms] = useState('')
+  const [pickupAddress, setPickupAddress] = useState('')
+  const [ambulanceType, setAmbulanceType] = useState<'BASIC' | 'ADVANCED' | 'ICU'>('ADVANCED')
+  const [notes, setNotes] = useState('')
+  const [linkSelfPatient, setLinkSelfPatient] = useState(true)
+
+  const [isLoadingHospitals, setIsLoadingHospitals] = useState(true)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [error, setError] = useState('')
+
+  const fetchHospitalsAndBookings = useCallback(async () => {
+    try {
+      const token = getAuthToken()
+      const headers = token ? { Authorization: `Bearer ${token}` } : {}
+      const [hospRes, bookRes] = await Promise.allSettled([
+        api.get<{ hospitals: EmergencyHospital[] }>(
+          `/api/eme_book/hospitals?lat=${userCoords.lat}&lng=${userCoords.lng}&bedType=${selectedBedType}&available=${onlyAvailable}`
+        ),
+        api.get<{ bookings: MyEmergencyBooking[] }>('/api/eme_book/bookings', { headers }),
+      ])
+
+      setError('')
+      if (hospRes.status === 'fulfilled') {
+        const list = hospRes.value.data.hospitals || []
+        setHospitals(list)
+        setSelectedHospital((prev) => {
+          if (prev) {
+            const match = list.find((h) => h.id === prev.id)
+            if (match) return match
+          }
+          return list[0] || null
+        })
+      } else {
+        setError(getApiError(hospRes.reason))
+      }
+
+      if (bookRes.status === 'fulfilled') {
+        setMyBookings(bookRes.value.data.bookings || [])
+      }
+    } catch (err) {
+      setError(getApiError(err))
+    } finally {
+      setIsLoadingHospitals(false)
+    }
+  }, [userCoords.lat, userCoords.lng, selectedBedType, onlyAvailable])
+
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      void fetchHospitalsAndBookings()
+    }, 0)
+    return () => window.clearTimeout(id)
+  }, [fetchHospitalsAndBookings])
+
+  const handleDetectLocation = () => {
+    if (!('geolocation' in navigator)) {
+      setError('Geolocation is not supported in this browser.')
+      return
+    }
+    setLocating(true)
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setUserCoords({
+          lat: Number(pos.coords.latitude.toFixed(6)),
+          lng: Number(pos.coords.longitude.toFixed(6)),
+        })
+        if (!pickupAddress) {
+          setPickupAddress(`GPS Location (${pos.coords.latitude.toFixed(4)}, ${pos.coords.longitude.toFixed(4)})`)
+        }
+        setLocating(false)
+      },
+      () => {
+        setLocating(false)
+        setError('Unable to access GPS coordinates. Using default city coordinates.')
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    )
+  }
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!selectedHospital) {
+      setError('Please select a hospital with available beds first.')
+      return
+    }
+
+    setError('')
+    setIsSubmitting(true)
+    try {
+      const token = getAuthToken()
+      const headers = token ? { Authorization: `Bearer ${token}` } : {}
+      const { data } = await api.post<{ booking: { id: number } }>(
+        '/api/eme_book/book',
+        {
+          patientName,
+          age: age ? Number(age) : null,
+          gender,
+          contactPhone,
+          emergencyType,
+          symptoms,
+          pickupAddress,
+          pickupLat: userCoords.lat,
+          pickupLng: userCoords.lng,
+          hospitalId: selectedHospital.id,
+          bedType: selectedBedType,
+          ambulanceType,
+          requestAmbulance: true,
+          linkSelfPatient,
+          notes,
+        },
+        { headers }
+      )
+
+      navigate(`/emergency/track/${data.booking.id}`)
+    } catch (err) {
+      setError(getApiError(err))
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  return (
+    <main className="app-main">
+      <Link className="text-link" to="/dashboard" style={{ display: 'inline-flex', gap: 7, marginBottom: 21 }}>
+        <FiArrowLeft size={15} /> Back to dashboard
+      </Link>
+
+      <div className="doctor-dashboard-header">
+        <div>
+          <div className="eyebrow" style={{ color: '#c53030' }}>
+            <span className="eyebrow-dot" style={{ background: '#e53e3e' }} /> 24/7 Emergency & IPD Pre-Admission
+          </div>
+          <h1>Emergency Ambulance & Bed Reservation</h1>
+          <p>
+            Select a hospital with live IPD bed availability, dispatch an ambulance, and complete pre-arrival admission.
+          </p>
+        </div>
+
+        <div className="doctor-header-controls">
+          <button
+            type="button"
+            className="button button-small button-secondary"
+            onClick={handleDetectLocation}
+            disabled={locating}
+          >
+            <FiCompass size={15} /> {locating ? 'Locating...' : 'Use My GPS Location'}
+          </button>
+          <button
+            type="button"
+            className="button button-small button-secondary"
+            onClick={() => void fetchHospitalsAndBookings()}
+            disabled={isLoadingHospitals}
+          >
+            <FiRefreshCw size={15} className={isLoadingHospitals ? 'spin' : ''} /> Refresh Live Beds
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="form-alert" role="alert" style={{ marginBottom: 18 }}>
+          <FiAlertCircle size={16} /> {error}
+        </div>
+      )}
+
+      {/* Existing Active Emergency Bookings Shortcut */}
+      {myBookings.length > 0 && (
+        <section className="emergency-recent-strip">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+            <strong style={{ fontSize: 14, color: 'var(--ink)' }}>
+              <FiClock size={14} style={{ verticalAlign: '-2px', marginRight: 6 }} />
+              Your Recent Emergency Bookings
+            </strong>
+          </div>
+          <div className="recent-booking-pills">
+            {myBookings.slice(0, 4).map((b) => (
+              <Link key={b.id} to={`/emergency/track/${b.id}`} className="recent-booking-chip">
+                <span>
+                  <strong>#{b.id}</strong> · {b.patient_name} ({b.bed_type}) ·{' '}
+                  <em style={{ fontStyle: 'normal', color: 'var(--teal-dark)', fontWeight: 700 }}>{b.status}</em>
+                </span>
+                <FiNavigation size={14} />
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Bed Type Filter Selector */}
+      <div className="doctor-control-bar" style={{ marginBottom: 22 }}>
+        <div className="filter-pill-group">
+          {BED_TYPES.map((bt) => (
+            <button
+              key={bt.value}
+              type="button"
+              className={`pill-btn ${selectedBedType === bt.value ? 'active' : ''}`}
+              onClick={() => setSelectedBedType(bt.value)}
+            >
+              {bt.label}
+            </button>
+          ))}
+        </div>
+
+        <label className="check-row" style={{ margin: 0, cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={onlyAvailable}
+            onChange={(e) => setOnlyAvailable(e.target.checked)}
+          />
+          <span style={{ fontSize: 13, fontWeight: 600 }}>Only show hospitals with available {selectedBedType} beds</span>
+        </label>
+      </div>
+
+      <div className="doctor-layout-grid">
+        {/* Left: Live Hospital Bed Availability Selector */}
+        <section className="patient-cards-list">
+          <h2 style={{ margin: '0 0 6px', fontSize: 18, fontFamily: 'Manrope, sans-serif' }}>
+            1. Select Hospital ({hospitals.length} matched)
+          </h2>
+
+          {hospitals.map((h) => {
+            const isSelected = selectedHospital?.id === h.id
+            const targetBed = h.beds.find((b) => b.bed_type === selectedBedType)
+
+            return (
+              <div
+                key={h.id}
+                role="button"
+                tabIndex={0}
+                className={`patient-queue-card ${isSelected ? 'selected' : ''}`}
+                onClick={() => setSelectedHospital(h)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') setSelectedHospital(h)
+                }}
+              >
+                <div className="patient-card-header">
+                  <div>
+                    <h3 className="patient-card-name">
+                      <FiHome size={16} style={{ marginRight: 6, color: 'var(--teal)' }} />
+                      {h.hospital_name}
+                    </h3>
+                    <span className="patient-card-sub">
+                      <FiMapPin size={12} style={{ marginRight: 4 }} />
+                      {h.address}, {h.city} · <FiPhone size={11} /> {h.phone_no}
+                    </span>
+                  </div>
+
+                  {h.distanceKm != null && (
+                    <span className="queue-pill queue-waiting">{h.distanceKm} km away</span>
+                  )}
+                </div>
+
+                <div className="bed-grid-mini">
+                  {h.beds.map((bed) => (
+                    <div
+                      key={bed.id}
+                      className={`bed-chip ${bed.bed_type === selectedBedType ? 'highlight' : ''} ${
+                        bed.available_count === 0 ? 'empty' : ''
+                      }`}
+                    >
+                      <span>{bed.bed_type}</span>
+                      <strong>
+                        {bed.available_count} / {bed.total_count}
+                      </strong>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="patient-card-actions">
+                  <span style={{ fontSize: 12.5, color: 'var(--muted)' }}>
+                    {targetBed
+                      ? `${targetBed.available_count} ${selectedBedType} bed(s) ready · ${targetBed.reserved_count} reserved`
+                      : `No ${selectedBedType} bed pool`}
+                  </span>
+                  <button
+                    type="button"
+                    className={`small-action-btn ${isSelected ? 'primary' : ''}`}
+                    style={{ marginLeft: 'auto' }}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setSelectedHospital(h)
+                    }}
+                  >
+                    {isSelected ? (
+                      <>
+                        <FiCheck size={13} /> Selected Hospital
+                      </>
+                    ) : (
+                      'Select Hospital'
+                    )}
+                  </button>
+                </div>
+              </div>
+            )
+          })}
+
+          {!isLoadingHospitals && hospitals.length === 0 && (
+            <div className="empty-state-box">
+              <FiHome size={28} />
+              <p>No hospitals currently have available {selectedBedType} beds.</p>
+            </div>
+          )}
+        </section>
+
+        {/* Right: Emergency Dispatch & Pre-Arrival IPD Form */}
+        <section className="clinical-dossier-panel">
+          <div className="form-heading" style={{ marginBottom: 16 }}>
+            <div>
+              <h2 style={{ margin: '0 0 4px', fontFamily: 'Manrope, sans-serif', fontSize: 20 }}>
+                2. Pre-Arrival Emergency Form
+              </h2>
+              <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>
+                {selectedHospital
+                  ? `Reserving 1 ${selectedBedType} bed at ${selectedHospital.hospital_name}`
+                  : 'Select a hospital on the left to reserve a bed'}
+              </p>
+            </div>
+            <span className="role-badge-pill">
+              <FiShield size={14} /> Atomic Lock
+            </span>
+          </div>
+
+          <form className="form-stack" onSubmit={handleSubmit}>
+            <div className="field-grid">
+              <div className="field">
+                <label htmlFor="eme-patient-name">Patient Name *</label>
+                <input
+                  id="eme-patient-name"
+                  type="text"
+                  value={patientName}
+                  onChange={(e) => setPatientName(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="eme-phone">Contact Phone *</label>
+                <input
+                  id="eme-phone"
+                  type="tel"
+                  placeholder="+91 9876543210"
+                  value={contactPhone}
+                  onChange={(e) => setContactPhone(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="eme-age">Age</label>
+                <input
+                  id="eme-age"
+                  type="number"
+                  min={0}
+                  max={130}
+                  value={age}
+                  onChange={(e) => setAge(e.target.value)}
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="eme-gender">Gender</label>
+                <select id="eme-gender" value={gender} onChange={(e) => setGender(e.target.value)}>
+                  <option value="male">Male</option>
+                  <option value="female">Female</option>
+                  <option value="others">Other</option>
+                </select>
+              </div>
+
+              <div className="field">
+                <label htmlFor="eme-type">Emergency Type *</label>
+                <select
+                  id="eme-type"
+                  value={emergencyType}
+                  onChange={(e) => setEmergencyType(e.target.value)}
+                  required
+                >
+                  <option value="Cardiac / Chest Pain">Cardiac / Chest Pain</option>
+                  <option value="Road Trauma / Accident">Road Trauma / Accident</option>
+                  <option value="Stroke / Neurological">Stroke / Neurological</option>
+                  <option value="Respiratory Distress">Respiratory Distress</option>
+                  <option value="Burn / Critical Injury">Burn / Critical Injury</option>
+                  <option value="Other Medical Emergency">Other Medical Emergency</option>
+                </select>
+              </div>
+
+              <div className="field">
+                <label htmlFor="eme-amb-type">Ambulance Type</label>
+                <select
+                  id="eme-amb-type"
+                  value={ambulanceType}
+                  onChange={(e) => setAmbulanceType(e.target.value as 'BASIC' | 'ADVANCED' | 'ICU')}
+                >
+                  <option value="BASIC">Basic Life Support (BLS)</option>
+                  <option value="ADVANCED">Advanced Life Support (ALS)</option>
+                  <option value="ICU">Mobile ICU (MICU)</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="eme-pickup">Pickup Address *</label>
+              <input
+                id="eme-pickup"
+                type="text"
+                placeholder="Street, landmark, city..."
+                value={pickupAddress}
+                onChange={(e) => setPickupAddress(e.target.value)}
+                required
+              />
+            </div>
+
+            <div className="field-grid">
+              <div className="field">
+                <label htmlFor="eme-lat">Pickup Latitude</label>
+                <input
+                  id="eme-lat"
+                  type="number"
+                  step="0.000001"
+                  value={userCoords.lat}
+                  onChange={(e) => setUserCoords((c) => ({ ...c, lat: Number(e.target.value) }))}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="eme-lng">Pickup Longitude</label>
+                <input
+                  id="eme-lng"
+                  type="number"
+                  step="0.000001"
+                  value={userCoords.lng}
+                  onChange={(e) => setUserCoords((c) => ({ ...c, lng: Number(e.target.value) }))}
+                />
+              </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="eme-symptoms">Presenting Symptoms & Vitals</label>
+              <textarea
+                id="eme-symptoms"
+                placeholder="Consciousness, bleeding, SpO2, allergies, ongoing medications..."
+                value={symptoms}
+                onChange={(e) => setSymptoms(e.target.value)}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="eme-notes">Pre-Admission Notes for IPD Desk</label>
+              <input
+                id="eme-notes"
+                type="text"
+                placeholder="Any special preparation (ventilator, blood type, wheelchair)..."
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+              />
+            </div>
+
+            <div className="check-row">
+              <input
+                id="link-self-patient"
+                type="checkbox"
+                checked={linkSelfPatient}
+                onChange={(e) => setLinkSelfPatient(e.target.checked)}
+              />
+              <label htmlFor="link-self-patient">Link to my existing Carebridge patient profile (if registered)</label>
+            </div>
+
+            <button
+              className="button button-danger"
+              type="submit"
+              disabled={isSubmitting || !selectedHospital}
+              style={{ width: '100%' }}
+            >
+              <FiTruck size={16} />
+              {isSubmitting
+                ? 'Reserving Bed & Dispatching Ambulance...'
+                : `Confirm Emergency Booking & Reserve ${selectedBedType} Bed`}
+              {!isSubmitting && <FiArrowRight size={16} />}
+            </button>
+          </form>
+        </section>
+      </div>
+    </main>
+  )
+}
