@@ -2,23 +2,14 @@
  * @param { import("knex").Knex } knex
  * @returns { Promise<void> }
  */
-exports.up = async function(knex) {
-  await knex.schema.createTable('users', function (table) {
-  table.increments('id').primary();
-  table.string('name',100).notNullable();
-  table.string('email',150).notNullable().unique();
-  table.string('phone_number',15).notNullable().unique();
-  table.string('password_hash').notNullable();
-  table.enu('role',['user','doctor','driver','admin']).defaultTo('user');
-  table.boolean('is_active').defaultTo(true);
-  table.timestamps(true,true);
-});
-}
+exports.up = async function (knex) {
+  // Users table is already created in 20261118100001_create_users.js
+};
 
 /**
  * @param { import("knex").Knex } knex
  * @returns { Promise<void> }
  */
-exports.down = async function(knex) {
-  await knex.schema.dropTableIfExists('users');
+exports.down = async function (knex) {
+  // No-op so rollback does not drop the users table from 20261118100001_create_users.js
 };
