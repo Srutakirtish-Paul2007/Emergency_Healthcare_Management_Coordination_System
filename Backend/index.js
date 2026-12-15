@@ -9,6 +9,8 @@ const app=express();
 const http = require('http');
 const server = http.createServer(app);
 
+const distPath = path.join(__dirname, "../Frontend/dist");
+
 const { initSocket, getIo } = require('./socket');
 const io = initSocket(server);
 
@@ -41,6 +43,9 @@ app.use((req, res, next) => {
     next();
 });
 
+// Serve React static files
+app.use(express.static(distPath));
+
 //ROUTES
 app.use('/api',signup);
 app.use('/api',patientfill);
@@ -49,9 +54,9 @@ app.use('/api',routing);
 app.use('/api/amb_gps',ambGpsRoutes);
 app.use('/api/eme_book',emeBookRoutes);
 app.use('/api/drv_dispatch',drvDispatchRoutes);
-app.get('/', (req, res) => {
-    console.log(path.join(__dirname, '..', 'Frontend', 'index.html'));
-    res.sendFile(path.join(__dirname, '..', 'Frontend', 'index.html'));
+app.get('*', (req, res) => {
+    console.log(path.join(distPath, 'index.html'));
+    res.sendFile(path.join(distPath, 'index.html'));
 });
 
 //DATABASE

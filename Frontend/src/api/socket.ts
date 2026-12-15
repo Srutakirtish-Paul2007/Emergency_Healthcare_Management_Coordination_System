@@ -11,7 +11,7 @@ const resolveSocketUrl = (): string => {
   if (import.meta.env.VITE_SOCKET_URL) {
     return import.meta.env.VITE_SOCKET_URL
   }
-  return import.meta.env.VITE_API_URL || 'http://localhost:8002'
+  return import.meta.env.VITE_API_URL || ''
 }
 
 export const socket: Socket = io(resolveSocketUrl(), {
