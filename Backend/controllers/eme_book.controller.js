@@ -33,6 +33,12 @@ const updateStatusSchema = z.object({
   notes: z.string().trim().max(2000).nullable().optional(),
 });
 
+const updatePickupLocationSchema = z.object({
+  pickupLat: z.coerce.number().min(-90).max(90),
+  pickupLng: z.coerce.number().min(-180).max(180),
+  pickupAddress: z.string().trim().min(3).max(1000).optional(),
+});
+
 const updateBedSchema = z.object({
   total_count: z.coerce.number().int().min(0).optional(),
   available_count: z.coerce.number().int().min(0).optional(),
@@ -315,6 +321,30 @@ const patchIpdAdmissionStatus = async (req, res) => {
   }
 };
 
+/**
+ * PATCH /api/eme_book/bookings/:id/pickup-location
+ */
+const patchPickupLocation = async (req, res) => {
+  try {
+    const parsed = updatePickupLocationSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        message: 'Invalid pickup location payload',
+        errors: parsed.error.flatten().fieldErrors,
+      });
+    }
+
+    const location = await emeBookService.updateBookingPickupLocation(req.params.id, parsed.data, req.user);
+    return res.status(200).json({
+      message: 'Pickup location synced in real time',
+      location,
+    });
+  } catch (err) {
+    console.error('[EME_BOOK] patchPickupLocation error:', err.message);
+    return res.status(err.statusCode || 500).json({ message: err.message });
+  }
+};
+
 module.exports = {
   getHospitals,
   getBedsAvailability,
@@ -324,6 +354,7 @@ module.exports = {
   getBookings,
   getBookingDetails,
   patchBookingStatus,
+  patchPickupLocation,
   getHospitalIncoming,
   admitEmergencyToIpd,
   getIpdAdmissions,

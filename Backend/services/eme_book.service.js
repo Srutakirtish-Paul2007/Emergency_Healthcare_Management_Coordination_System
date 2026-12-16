@@ -1,6 +1,6 @@
 const db = require('../connection');
 const { haversineDistanceKm } = require('../utils/geo');
-const { emitBookingUpdate } = require('../socket');
+const { emitBookingUpdate, emitToBooking, emitToDriver } = require('../socket');
 const eventBus = require('../utils/eventBus');
 
 const BED_TYPES = ['GENERAL', 'ICU', 'EMERGENCY', 'OXYGEN'];
@@ -969,6 +969,85 @@ async function updateIpdAdmissionStatus(admissionId, statusInput, notes) {
   return updated;
 }
 
+/**
+ * Update live pickup coordinates of an active emergency booking (as the booking person moves)
+ * and broadcast `patient_location_updated` to booking room, assigned driver, and pending offer drivers.
+ */
+async function updateBookingPickupLocation(bookingId, { pickupLat, pickupLng, pickupAddress }, actorUser) {
+  const booking = await db('emergency_bookings').where({ id: Number(bookingId) }).first();
+  if (!booking) {
+    const err = new Error('Emergency booking not found');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const actorRole = String(actorUser?.role || '').toLowerCase();
+  if (actorUser && (actorRole === 'user' || actorRole === 'patient')) {
+    let owns = booking.created_by_user_id === actorUser.id;
+    if (!owns && booking.patient_id) {
+      const pat = await db('patients').where({ id: booking.patient_id }).first();
+      if (pat && (pat.user_id === actorUser.id || pat.created_by === actorUser.id)) {
+        owns = true;
+      }
+    }
+    if (!owns) {
+      const err = new Error('Forbidden: you can only update your own booking pickup location');
+      err.statusCode = 403;
+      throw err;
+    }
+  }
+
+  if (['ADMITTED', 'COMPLETED', 'CANCELLED'].includes(booking.status)) {
+    const err = new Error(`Cannot update pickup location for booking in ${booking.status} status`);
+    err.statusCode = 409;
+    throw err;
+  }
+
+  const now = new Date();
+  const [updated] = await db('emergency_bookings')
+    .where({ id: booking.id })
+    .update({
+      pickup_lat: pickupLat,
+      pickup_lng: pickupLng,
+      ...(pickupAddress ? { pickup_address: pickupAddress } : {}),
+      updated_at: now,
+    })
+    .returning('*');
+
+  const payload = {
+    bookingId: updated.id,
+    pickupLat: Number(updated.pickup_lat),
+    pickupLng: Number(updated.pickup_lng),
+    pickupAddress: updated.pickup_address,
+    timestamp: now.toISOString(),
+  };
+
+  emitToBooking(updated.id, 'patient_location_updated', payload);
+
+  if (updated.driver_id) {
+    emitToDriver(updated.driver_id, 'patient_location_updated', payload);
+  } else if (updated.ambulance_id) {
+    const amb = await db('ambulances').where({ id: updated.ambulance_id }).select('driver_id').first();
+    if (amb?.driver_id) {
+      emitToDriver(amb.driver_id, 'patient_location_updated', payload);
+    }
+  }
+
+  // Also update any drivers holding an active PENDING offer for this booking
+  const pendingDrivers = await db('dispatch_offers')
+    .join('driver_profiles', 'dispatch_offers.driver_profile_id', 'driver_profiles.id')
+    .where({ 'dispatch_offers.booking_id': updated.id, 'dispatch_offers.status': 'PENDING' })
+    .select('driver_profiles.user_id');
+
+  for (const row of pendingDrivers) {
+    if (row.user_id) {
+      emitToDriver(row.user_id, 'patient_location_updated', payload);
+    }
+  }
+
+  return payload;
+}
+
 module.exports = {
   BED_TYPES,
   BED_STATUSES,
@@ -982,6 +1061,7 @@ module.exports = {
   getBookingById,
   listBookingsForUser,
   updateBookingStatus,
+  updateBookingPickupLocation,
   getHospitalIncomingDashboard,
   admitBookingToIpd,
   listIpdAdmissions,

@@ -151,14 +151,71 @@ export function DriverTripDetailPage() {
       if (payload.bookingId && String(payload.bookingId) !== String(bookingId)) return
       void loadTrip()
     }
+    const onPatientLocation = (payload: {
+      bookingId?: number
+      pickupLat: number
+      pickupLng: number
+      pickupAddress?: string
+    }) => {
+      if (payload.bookingId && String(payload.bookingId) !== String(bookingId)) return
+      setTrip((prev) =>
+        prev
+          ? {
+              ...prev,
+              booking: {
+                ...prev.booking,
+                pickup_lat: payload.pickupLat,
+                pickup_lng: payload.pickupLng,
+                ...(payload.pickupAddress ? { pickup_address: payload.pickupAddress } : {}),
+              },
+            }
+          : prev
+      )
+    }
     socket.on('ambulance_location_updated', onLocation)
+    socket.on('patient_location_updated', onPatientLocation)
     socket.on('emergency_booking_updated', onUpdate)
     return () => {
       socket.emit('leave_booking', bookingId)
       socket.off('ambulance_location_updated', onLocation)
+      socket.off('patient_location_updated', onPatientLocation)
       socket.off('emergency_booking_updated', onUpdate)
     }
   }, [socket, bookingId, loadTrip])
+
+  // 5-second fallback sync for patient's live pickup location while awaiting pickup
+  const tripStatus = trip?.booking.status
+  useEffect(() => {
+    if (!bookingId || !tripStatus) return
+    if (!['REQUESTED', 'AMBULANCE_ASSIGNED', 'EN_ROUTE_PICKUP', 'ARRIVED_PICKUP'].includes(tripStatus)) return
+
+    const timer = window.setInterval(async () => {
+      try {
+        const token = getAuthToken()
+        const headers = token ? { Authorization: `Bearer ${token}` } : {}
+        const { data } = await api.get<TripDetailResponse>(`/api/eme_book/bookings/${bookingId}`, { headers })
+        if (data.booking?.pickup_lat != null && data.booking?.pickup_lng != null) {
+          setTrip((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  booking: {
+                    ...prev.booking,
+                    pickup_lat: data.booking.pickup_lat,
+                    pickup_lng: data.booking.pickup_lng,
+                    pickup_address: data.booking.pickup_address,
+                  },
+                }
+              : prev
+          )
+        }
+      } catch {
+        // Ignore transient background poll errors
+      }
+    }, 5000)
+
+    return () => window.clearInterval(timer)
+  }, [bookingId, tripStatus])
 
   const pLat = trip ? Number(trip.booking.pickup_lat ?? 23.525) : null
   const pLng = trip ? Number(trip.booking.pickup_lng ?? 87.318) : null
@@ -225,8 +282,8 @@ export function DriverTripDetailPage() {
     }
   }, [trip, driverPos, driverHeading, pLat, pLng, hLat, hLng, isHospitalLeg])
 
-  const routeOriginLat = Math.round((driverPos?.lat ?? hLat ?? 0) * 2000) / 2000
-  const routeOriginLng = Math.round((driverPos?.lng ?? hLng ?? 0) * 2000) / 2000
+  const routeOriginLat = Math.round((driverPos?.lat ?? hLat ?? 0) * 10000) / 10000
+  const routeOriginLng = Math.round((driverPos?.lng ?? hLng ?? 0) * 10000) / 10000
 
   // Real OSRM road route for active leg
   useEffect(() => {

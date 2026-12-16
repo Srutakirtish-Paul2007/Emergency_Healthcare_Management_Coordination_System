@@ -6,6 +6,7 @@ import {
   FiArrowLeft,
   FiCheckCircle,
   FiClock,
+  FiCompass,
   FiHome,
   FiMapPin,
   FiNavigation,
@@ -23,6 +24,8 @@ import {
   createPinIcon,
   createVehicleDirectionIcon,
   fetchRoadRoute,
+  haversineMeters,
+  startRealGpsWatcher,
   type RoadRouteResult,
 } from '../utils/navigation'
 
@@ -136,6 +139,8 @@ export function EmergencyTrackingPage() {
     heading?: number | null
   } | null>(null)
   const [followVehicle, setFollowVehicle] = useState(true)
+  const [shareLivePickup, setShareLivePickup] = useState(true)
+  const [pickupSyncedAt, setPickupSyncedAt] = useState<string>('')
   const [routeInfo, setRouteInfo] = useState<RoadRouteResult | null>(null)
   const [dispatchMessage, setDispatchMessage] = useState('')
   const [noDriverFound, setNoDriverFound] = useState(false)
@@ -152,10 +157,20 @@ export function EmergencyTrackingPage() {
   const trailPolylineRef = useRef<L.Polyline | null>(null)
   const hasFittedRef = useRef<string>('')
   const followVehicleRef = useRef<boolean>(true)
+  const latestPickupRef = useRef<{ lat: number; lng: number } | null>(null)
 
   useEffect(() => {
     followVehicleRef.current = followVehicle
   }, [followVehicle])
+
+  useEffect(() => {
+    if (details?.booking.pickup_lat != null && details?.booking.pickup_lng != null) {
+      latestPickupRef.current = {
+        lat: Number(details.booking.pickup_lat),
+        lng: Number(details.booking.pickup_lng),
+      }
+    }
+  }, [details?.booking.pickup_lat, details?.booking.pickup_lng])
 
   const fetchTrackingData = useCallback(async () => {
     if (!bookingId) return
@@ -249,7 +264,32 @@ export function EmergencyTrackingPage() {
       setDispatchMessage(payload.message || 'No nearby driver found. Please retry or call hospital directly.')
     }
 
+    const onPatientLocationUpdate = (payload: {
+      bookingId?: number
+      pickupLat: number
+      pickupLng: number
+      pickupAddress?: string
+      timestamp?: string
+    }) => {
+      if (payload.bookingId && String(payload.bookingId) !== String(bookingId)) return
+      setDetails((prev) =>
+        prev
+          ? {
+              ...prev,
+              booking: {
+                ...prev.booking,
+                pickup_lat: payload.pickupLat,
+                pickup_lng: payload.pickupLng,
+                ...(payload.pickupAddress ? { pickup_address: payload.pickupAddress } : {}),
+              },
+            }
+          : prev
+      )
+      if (payload.timestamp) setPickupSyncedAt(payload.timestamp)
+    }
+
     socket.on('ambulance_location_updated', onLocationUpdate)
+    socket.on('patient_location_updated', onPatientLocationUpdate)
     socket.on('emergency_booking_updated', onBookingUpdate)
     socket.on('dispatch:assigned', onDriverAssigned)
     socket.on('dispatch:reassigning', onReassigning)
@@ -259,6 +299,7 @@ export function EmergencyTrackingPage() {
     return () => {
       socket.emit('leave_booking', bookingId)
       socket.off('ambulance_location_updated', onLocationUpdate)
+      socket.off('patient_location_updated', onPatientLocationUpdate)
       socket.off('emergency_booking_updated', onBookingUpdate)
       socket.off('dispatch:assigned', onDriverAssigned)
       socket.off('dispatch:reassigning', onReassigning)
@@ -266,6 +307,91 @@ export function EmergencyTrackingPage() {
       socket.off('dispatch:cancelled', onBookingUpdate)
     }
   }, [socket, bookingId, fetchTrackingData])
+
+  const syncPickupLocationToServer = useCallback(
+    async (lat: number, lng: number) => {
+      if (!bookingId) return
+      try {
+        const token = getAuthToken()
+        const headers = token ? { Authorization: `Bearer ${token}` } : {}
+        await api.patch(
+          `/api/eme_book/bookings/${bookingId}/pickup-location`,
+          { pickupLat: lat, pickupLng: lng },
+          { headers }
+        )
+        setDetails((prev) =>
+          prev
+            ? {
+                ...prev,
+                booking: { ...prev.booking, pickup_lat: lat, pickup_lng: lng },
+              }
+            : prev
+        )
+        setPickupSyncedAt(new Date().toISOString())
+      } catch {
+        // Ignore transient network errors while watching live GPS
+      }
+    },
+    [bookingId]
+  )
+
+  const awaitingPickup =
+    details != null &&
+    ['REQUESTED', 'AMBULANCE_ASSIGNED', 'EN_ROUTE_PICKUP', 'ARRIVED_PICKUP'].includes(details.booking.status)
+
+  // Continuously sync booking person's live GPS while awaiting ambulance pickup (watchPosition + 5s active poll)
+  useEffect(() => {
+    if (!shareLivePickup || !awaitingPickup || !bookingId) return
+
+    const stopWatch = startRealGpsWatcher(
+      latestPickupRef.current,
+      (sample) => {
+        void syncPickupLocationToServer(sample.lat, sample.lng)
+      },
+      () => {}
+    )
+
+    const pollTimer = window.setInterval(() => {
+      if (!('geolocation' in navigator)) return
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const next = {
+            lat: Number(pos.coords.latitude.toFixed(6)),
+            lng: Number(pos.coords.longitude.toFixed(6)),
+          }
+          const prev = latestPickupRef.current
+          if (!prev || haversineMeters(prev, next) >= 4) {
+            void syncPickupLocationToServer(next.lat, next.lng)
+          }
+        },
+        () => {},
+        { enableHighAccuracy: true, maximumAge: 0, timeout: 4500 }
+      )
+    }, 5000)
+
+    return () => {
+      stopWatch()
+      window.clearInterval(pollTimer)
+    }
+  }, [shareLivePickup, awaitingPickup, bookingId, syncPickupLocationToServer])
+
+  const handleSyncMyLocationNow = () => {
+    if (!('geolocation' in navigator)) {
+      setError('Geolocation is not supported in this browser.')
+      return
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(6))
+        const lng = Number(pos.coords.longitude.toFixed(6))
+        void syncPickupLocationToServer(lat, lng)
+      },
+      () => {
+        setError('Unable to read GPS location. Allow location permission in browser settings.')
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    )
+  }
 
   // Initialize Leaflet map once and keep markers + follow-vehicle camera smooth (never resets user zoom)
   useEffect(() => {
@@ -357,12 +483,12 @@ export function EmergencyTrackingPage() {
 
   const routeAmbLat =
     Math.round(
-      (livePosition?.lat ?? Number(details?.ambulance?.current_latitude ?? details?.hospital?.latitude ?? 0)) * 2000
-    ) / 2000
+      (livePosition?.lat ?? Number(details?.ambulance?.current_latitude ?? details?.hospital?.latitude ?? 0)) * 10000
+    ) / 10000
   const routeAmbLng =
     Math.round(
-      (livePosition?.lng ?? Number(details?.ambulance?.current_longitude ?? details?.hospital?.longitude ?? 0)) * 2000
-    ) / 2000
+      (livePosition?.lng ?? Number(details?.ambulance?.current_longitude ?? details?.hospital?.longitude ?? 0)) * 10000
+    ) / 10000
 
   // Real OSRM road route for active ambulance leg
   useEffect(() => {
@@ -563,6 +689,25 @@ export function EmergencyTrackingPage() {
                   >
                     <FiNavigation size={13} /> {followVehicle ? 'Following Ambulance' : 'Follow Ambulance'}
                   </button>
+                  {awaitingPickup && (
+                    <button
+                      type="button"
+                      className={`button button-small ${shareLivePickup ? '' : 'button-secondary'}`}
+                      onClick={() => setShareLivePickup((prev) => !prev)}
+                      title="Continuously send your live GPS location to the ambulance driver"
+                    >
+                      <FiCompass size={13} /> {shareLivePickup ? 'Sharing My Live GPS' : 'Share My Live GPS'}
+                    </button>
+                  )}
+                  {awaitingPickup && (
+                    <button
+                      type="button"
+                      className="button button-small button-secondary"
+                      onClick={handleSyncMyLocationNow}
+                    >
+                      <FiMapPin size={13} /> Update My Pin
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="button button-small button-secondary"
@@ -689,6 +834,16 @@ export function EmergencyTrackingPage() {
                     {details.booking.age ? ` (${details.booking.age} yrs)` : ''} · {details.booking.emergency_type}
                     <br />
                     Symptoms: {details.booking.symptoms || 'Recorded with dispatch'}
+                    {details.booking.pickup_lat != null && details.booking.pickup_lng != null && (
+                      <>
+                        <br />
+                        <small style={{ fontFamily: 'monospace', color: 'var(--muted)' }}>
+                          Pickup GPS: {Number(details.booking.pickup_lat).toFixed(5)},{' '}
+                          {Number(details.booking.pickup_lng).toFixed(5)}
+                          {pickupSyncedAt ? ` (Synced ${new Date(pickupSyncedAt).toLocaleTimeString()})` : ''}
+                        </small>
+                      </>
+                    )}
                   </p>
                 </div>
               </div>

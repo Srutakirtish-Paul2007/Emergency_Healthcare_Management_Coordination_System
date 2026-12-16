@@ -11,6 +11,7 @@ const {
   getBookings,
   getBookingDetails,
   patchBookingStatus,
+  patchPickupLocation,
   getHospitalIncoming,
   admitEmergencyToIpd,
   getIpdAdmissions,
@@ -33,6 +34,12 @@ router.patch(
   auth,
   requireRoles('driver', 'hospital', 'hospital_admin', 'ipd_desk', 'admin', 'user', 'patient'),
   patchBookingStatus
+);
+router.patch(
+  '/bookings/:id/pickup-location',
+  auth,
+  requireRoles('user', 'patient', 'admin', 'hospital', 'hospital_admin'),
+  patchPickupLocation
 );
 
 // Hospital IPD & Emergency Desk + IPD conversion

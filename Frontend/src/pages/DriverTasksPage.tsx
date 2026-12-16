@@ -123,6 +123,7 @@ export function DriverTasksPage() {
   const [driverHeading, setDriverHeading] = useState<number>(0)
   const [driverSpeedKmh, setDriverSpeedKmh] = useState<number>(0)
   const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null)
+  const [patientSyncedAt, setPatientSyncedAt] = useState<string>('')
   const [followVehicle, setFollowVehicle] = useState<boolean>(true)
   const [routeInfo, setRouteInfo] = useState<RoadRouteResult | null>(null)
   const [nowMs, setNowMs] = useState(() => Date.now())
@@ -245,15 +246,55 @@ export function DriverTasksPage() {
       if (payload.message) showToast(payload.message)
     }
 
+    const onPatientLocation = (payload: {
+      bookingId?: number
+      pickupLat: number
+      pickupLng: number
+      pickupAddress?: string
+    }) => {
+      if (!payload.bookingId) return
+      setOffers((prev) =>
+        prev.map((o) =>
+          Number(o.bookingId || o.booking_id) === Number(payload.bookingId)
+            ? {
+                ...o,
+                pickupLat: payload.pickupLat,
+                pickupLng: payload.pickupLng,
+                pickup_lat: payload.pickupLat,
+                pickup_lng: payload.pickupLng,
+                ...(payload.pickupAddress
+                  ? { pickupAddress: payload.pickupAddress, pickup_address: payload.pickupAddress }
+                  : {}),
+              }
+            : o
+        )
+      )
+      setActiveTrips((prev) =>
+        prev.map((t) =>
+          Number(t.id) === Number(payload.bookingId)
+            ? {
+                ...t,
+                pickup_lat: payload.pickupLat,
+                pickup_lng: payload.pickupLng,
+                ...(payload.pickupAddress ? { pickup_address: payload.pickupAddress } : {}),
+              }
+            : t
+        )
+      )
+      setPatientSyncedAt(new Date().toISOString())
+    }
+
     socket.on('dispatch:offer', onOffer)
     socket.on('dispatch:taken', onTaken)
     socket.on('dispatch:booking_cancelled', onTaken)
+    socket.on('patient_location_updated', onPatientLocation)
 
     return () => {
       socket.emit('leave_driver', user.id)
       socket.off('dispatch:offer', onOffer)
       socket.off('dispatch:taken', onTaken)
       socket.off('dispatch:booking_cancelled', onTaken)
+      socket.off('patient_location_updated', onPatientLocation)
     }
   }, [socket, user?.id, showToast])
 
@@ -288,6 +329,72 @@ export function DriverTasksPage() {
 
   const currentTrip = activeTrips[0] || null
   const activeOffer = !currentTrip ? offers[0] || null : null
+  const activeBookingRoomId = currentTrip?.id || activeOffer?.bookingId || activeOffer?.booking_id || null
+  const currentTripStatus = currentTrip?.status || null
+
+  // Also join booking:${bookingId} room & keep a 5s silent pickup-coordinate sync fallback while awaiting pickup
+  useEffect(() => {
+    if (!activeBookingRoomId) return
+    if (socket) {
+      socket.emit('join_booking', activeBookingRoomId)
+    }
+
+    const awaitingPickup =
+      !currentTripStatus ||
+      ['REQUESTED', 'AMBULANCE_ASSIGNED', 'EN_ROUTE_PICKUP', 'ARRIVED_PICKUP'].includes(currentTripStatus)
+
+    let pollTimer: number | null = null
+    if (awaitingPickup) {
+      pollTimer = window.setInterval(async () => {
+        try {
+          const token = getAuthToken()
+          const headers = token ? { Authorization: `Bearer ${token}` } : {}
+          const { data } = await api.get<{
+            booking: { id: number; pickup_lat?: number | string | null; pickup_lng?: number | string | null; pickup_address?: string }
+          }>(`/api/eme_book/bookings/${activeBookingRoomId}`, { headers })
+          const pLat = data.booking?.pickup_lat != null ? Number(data.booking.pickup_lat) : null
+          const pLng = data.booking?.pickup_lng != null ? Number(data.booking.pickup_lng) : null
+          if (pLat == null || pLng == null) return
+
+          setActiveTrips((prev) =>
+            prev.map((t) =>
+              t.id === data.booking.id
+                ? { ...t, pickup_lat: pLat, pickup_lng: pLng, pickup_address: data.booking.pickup_address || t.pickup_address }
+                : t
+            )
+          )
+          setOffers((prev) =>
+            prev.map((o) =>
+              Number(o.bookingId || o.booking_id) === data.booking.id
+                ? {
+                    ...o,
+                    pickupLat: pLat,
+                    pickupLng: pLng,
+                    pickup_lat: pLat,
+                    pickup_lng: pLng,
+                    ...(data.booking.pickup_address
+                      ? { pickupAddress: data.booking.pickup_address, pickup_address: data.booking.pickup_address }
+                      : {}),
+                  }
+                : o
+            )
+          )
+          setPatientSyncedAt(new Date().toISOString())
+        } catch {
+          // Ignore background poll error
+        }
+      }, 5000)
+    }
+
+    return () => {
+      if (socket) {
+        socket.emit('leave_booking', activeBookingRoomId)
+      }
+      if (pollTimer) {
+        window.clearInterval(pollTimer)
+      }
+    }
+  }, [socket, activeBookingRoomId, currentTripStatus])
 
   const pickupLatRaw = currentTrip ? currentTrip.pickup_lat : activeOffer?.pickupLat ?? activeOffer?.pickup_lat
   const pickupLngRaw = currentTrip ? currentTrip.pickup_lng : activeOffer?.pickupLng ?? activeOffer?.pickup_lng
@@ -416,8 +523,8 @@ export function DriverTasksPage() {
     }
   }, [currentTrip, activeOffer, pickupLat, pickupLng, pickupLabel, hospitalLat, hospitalLng, hospitalLabel, isHospitalLeg])
 
-  const routeOriginLat = Math.round(driverCoords.lat * 2000) / 2000
-  const routeOriginLng = Math.round(driverCoords.lng * 2000) / 2000
+  const routeOriginLat = Math.round(driverCoords.lat * 10000) / 10000
+  const routeOriginLng = Math.round(driverCoords.lng * 10000) / 10000
 
   // Fetch road-following OSRM route directions for active leg
   useEffect(() => {
@@ -899,6 +1006,7 @@ export function DriverTasksPage() {
                         <br />
                         <small style={{ fontFamily: 'monospace', color: 'var(--muted)' }}>
                           GPS: {pickupLat.toFixed(5)}, {pickupLng.toFixed(5)}
+                          {patientSyncedAt ? ` · Live ${new Date(patientSyncedAt).toLocaleTimeString()}` : ''}
                         </small>
                       </>
                     )}
