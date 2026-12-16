@@ -24,6 +24,8 @@ import {
   createPinIcon,
   createVehicleDirectionIcon,
   fetchRoadRoute,
+  promoteAlternateRouteIfDiverted,
+  renderRouteLayers,
   startRealGpsWatcher,
   type RoadRouteResult,
 } from '../utils/navigation'
@@ -141,6 +143,7 @@ export function EmergencyTrackingPage() {
   const [shareLivePickup, setShareLivePickup] = useState(true)
   const [pickupSyncedAt, setPickupSyncedAt] = useState<string>('')
   const [routeInfo, setRouteInfo] = useState<RoadRouteResult | null>(null)
+  const [rerouteNonce, setRerouteNonce] = useState<number>(0)
   const [dispatchMessage, setDispatchMessage] = useState('')
   const [noDriverFound, setNoDriverFound] = useState(false)
   const [isLoading, setIsLoading] = useState(true)
@@ -152,7 +155,9 @@ export function EmergencyTrackingPage() {
   const ambMarkerRef = useRef<L.Marker | null>(null)
   const pickupMarkerRef = useRef<L.Marker | null>(null)
   const hospitalMarkerRef = useRef<L.Marker | null>(null)
-  const polylineRef = useRef<L.Polyline | null>(null)
+  const routeLayerGroupRef = useRef<L.LayerGroup | null>(null)
+  const routeInfoRef = useRef<RoadRouteResult | null>(null)
+  const lastRerouteMsRef = useRef<number>(0)
   const trailPolylineRef = useRef<L.Polyline | null>(null)
   const hasFittedRef = useRef<string>('')
   const followVehicleRef = useRef<boolean>(true)
@@ -506,6 +511,42 @@ export function EmergencyTrackingPage() {
     }
   }, [details, livePosition, history])
 
+  useEffect(() => {
+    routeInfoRef.current = routeInfo
+  }, [routeInfo])
+
+  // Detect ambulance diversion off active route and immediately promote alternate or recalculate route
+  useEffect(() => {
+    const current = routeInfoRef.current
+    if (!current || !livePosition) return
+    const { offRoute, promoted } = promoteAlternateRouteIfDiverted(
+      { lat: livePosition.lat, lng: livePosition.lng },
+      current,
+      30
+    )
+    if (!offRoute) return
+
+    if (promoted) {
+      const id = window.setTimeout(() => {
+        routeInfoRef.current = promoted
+        setRouteInfo(promoted)
+        if (routeLayerGroupRef.current) {
+          renderRouteLayers(routeLayerGroupRef.current, promoted, '#087f82')
+        }
+      }, 0)
+      return () => window.clearTimeout(id)
+    }
+
+    const now = Date.now()
+    if (now - lastRerouteMsRef.current >= 2500) {
+      lastRerouteMsRef.current = now
+      const id = window.setTimeout(() => {
+        setRerouteNonce((n) => n + 1)
+      }, 0)
+      return () => window.clearTimeout(id)
+    }
+  }, [livePosition])
+
   const routeAmbLat =
     Math.round(
       (livePosition?.lat ?? Number(details?.ambulance?.current_latitude ?? details?.hospital?.latitude ?? 0)) * 10000
@@ -519,10 +560,13 @@ export function EmergencyTrackingPage() {
       ? Math.round(livePosition.heading / 15) * 15
       : null
 
-  // Real OSRM road route for active ambulance leg
+  // Real OSRM road route + alternate routes for active ambulance leg
   useEffect(() => {
     const map = mapRef.current
     if (!map || !details) return
+    if (!routeLayerGroupRef.current) {
+      routeLayerGroupRef.current = L.layerGroup().addTo(map)
+    }
     const pickupLat = Number(details.booking.pickup_lat ?? details.hospital?.latitude ?? 23.5204)
     const pickupLng = Number(details.booking.pickup_lng ?? details.hospital?.longitude ?? 87.3119)
     const hospLat = Number(details.hospital?.latitude ?? pickupLat)
@@ -542,25 +586,20 @@ export function EmergencyTrackingPage() {
         routeAmbHeading
       )
       if (controller.signal.aborted || !mapRef.current) return
-      setRouteInfo(route)
-      if (!polylineRef.current) {
-        polylineRef.current = L.polyline(route.coordinates, {
-          color: '#087f82',
-          weight: 5,
-          opacity: 0.88,
-          dashArray: route.isFallback ? '6 6' : undefined,
-        }).addTo(mapRef.current)
-      } else {
-        polylineRef.current.setLatLngs(route.coordinates)
-        polylineRef.current.setStyle({ dashArray: route.isFallback ? '6 6' : undefined })
+      const enriched: RoadRouteResult =
+        rerouteNonce > 0 ? { ...route, reroutedAt: new Date().toISOString() } : route
+      routeInfoRef.current = enriched
+      setRouteInfo(enriched)
+      if (routeLayerGroupRef.current) {
+        renderRouteLayers(routeLayerGroupRef.current, enriched, '#087f82')
       }
-    }, 350)
+    }, rerouteNonce > 0 ? 50 : 300)
 
     return () => {
       controller.abort()
       window.clearTimeout(timer)
     }
-  }, [details, routeAmbLat, routeAmbLng, routeAmbHeading])
+  }, [details, routeAmbLat, routeAmbLng, routeAmbHeading, rerouteNonce])
 
   useEffect(() => {
     return () => {

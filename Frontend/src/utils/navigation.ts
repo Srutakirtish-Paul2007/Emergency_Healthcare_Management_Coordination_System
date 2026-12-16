@@ -5,12 +5,22 @@ export type LatLngPoint = {
   lng: number
 }
 
+export type AlternateRouteOption = {
+  coordinates: [number, number][]
+  distanceKm: number | null
+  durationMin: number | null
+  nextInstruction: string | null
+  summary: string | null
+}
+
 export type RoadRouteResult = {
   coordinates: [number, number][]
   distanceKm: number | null
   durationMin: number | null
   nextInstruction: string | null
   isFallback: boolean
+  alternatives: AlternateRouteOption[]
+  reroutedAt?: string | null
 }
 
 export type GpsWatchSample = {
@@ -234,7 +244,145 @@ function buildNextInstruction(
 }
 
 /**
- * Fetch road-following driving directions from OSRM with straight-line fallback.
+ * Shortest distance in meters from `point` to a polyline `[lat, lng][]`.
+ */
+export function distanceToPolylineMeters(point: LatLngPoint, polyline: [number, number][]): number {
+  if (polyline.length === 0) return Infinity
+  if (polyline.length === 1) {
+    return haversineMeters(point, { lat: polyline[0][0], lng: polyline[0][1] })
+  }
+
+  const cosLat = Math.cos((point.lat * Math.PI) / 180)
+  const metersPerDegLat = 111320
+  const metersPerDegLng = 111320 * cosLat
+  const px = point.lng * metersPerDegLng
+  const py = point.lat * metersPerDegLat
+
+  let minSq = Infinity
+  for (let i = 0; i < polyline.length - 1; i++) {
+    const ax = polyline[i][1] * metersPerDegLng
+    const ay = polyline[i][0] * metersPerDegLat
+    const bx = polyline[i + 1][1] * metersPerDegLng
+    const by = polyline[i + 1][0] * metersPerDegLat
+
+    const dx = bx - ax
+    const dy = by - ay
+    const lenSq = dx * dx + dy * dy
+    const t = lenSq > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq)) : 0
+    const cx = ax + t * dx
+    const cy = ay + t * dy
+    const distSq = (px - cx) * (px - cx) + (py - cy) * (py - cy)
+    if (distSq < minSq) minSq = distSq
+  }
+  return Math.sqrt(minSq)
+}
+
+export function swapWithAlternateRoute(
+  current: RoadRouteResult,
+  altIndex: number
+): RoadRouteResult | null {
+  const chosen = current.alternatives[altIndex]
+  if (!chosen) return null
+  const oldPrimaryAsAlt: AlternateRouteOption = {
+    coordinates: current.coordinates,
+    distanceKm: current.distanceKm,
+    durationMin: current.durationMin,
+    nextInstruction: current.nextInstruction,
+    summary: null,
+  }
+  const remainingAlts = current.alternatives.filter((_, idx) => idx !== altIndex)
+  return {
+    coordinates: chosen.coordinates,
+    distanceKm: chosen.distanceKm,
+    durationMin: chosen.durationMin,
+    nextInstruction: chosen.nextInstruction,
+    isFallback: false,
+    alternatives: [oldPrimaryAsAlt, ...remainingAlts],
+    reroutedAt: new Date().toISOString(),
+  }
+}
+
+/**
+ * Swap primary route with a matching alternate route when driver diverts onto an alternate path.
+ */
+export function promoteAlternateRouteIfDiverted(
+  point: LatLngPoint,
+  current: RoadRouteResult,
+  offRouteThresholdM = 30
+): { offRoute: boolean; promoted: RoadRouteResult | null } {
+  if (current.isFallback || current.coordinates.length < 2) {
+    return { offRoute: false, promoted: null }
+  }
+  const distToPrimary = distanceToPolylineMeters(point, current.coordinates)
+  if (distToPrimary <= offRouteThresholdM) {
+    return { offRoute: false, promoted: null }
+  }
+
+  const matchedAltIndex = current.alternatives.findIndex(
+    (alt) => alt.coordinates.length >= 2 && distanceToPolylineMeters(point, alt.coordinates) <= offRouteThresholdM
+  )
+  if (matchedAltIndex === -1) {
+    return { offRoute: true, promoted: null }
+  }
+
+  return {
+    offRoute: true,
+    promoted: swapWithAlternateRoute(current, matchedAltIndex),
+  }
+}
+
+/**
+ * Render primary route and clickable alternate routes into a Leaflet LayerGroup.
+ */
+export function renderRouteLayers(
+  layerGroup: L.LayerGroup,
+  route: RoadRouteResult,
+  primaryColor = '#0f766e',
+  onSelectAlternate?: (index: number) => void
+): void {
+  layerGroup.clearLayers()
+
+  route.alternatives.forEach((alt, idx) => {
+    if (alt.coordinates.length < 2) return
+    const altLine = L.polyline(alt.coordinates, {
+      color: '#3b82f6',
+      weight: 4,
+      opacity: 0.62,
+      dashArray: '8 6',
+    })
+    const label = [
+      alt.summary ? `Via ${alt.summary}` : `Alternate Route ${idx + 1}`,
+      alt.distanceKm != null ? `${alt.distanceKm} km` : null,
+      alt.durationMin != null ? `~${alt.durationMin} min` : null,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+    altLine.bindTooltip(onSelectAlternate ? `${label} (Click to use)` : label, { sticky: true })
+    if (onSelectAlternate) {
+      altLine.on('click', () => onSelectAlternate(idx))
+    }
+    altLine.addTo(layerGroup)
+  })
+
+  if (route.coordinates.length >= 2) {
+    const primaryLine = L.polyline(route.coordinates, {
+      color: primaryColor,
+      weight: 5.5,
+      opacity: 0.94,
+      dashArray: route.isFallback ? '6 6' : undefined,
+    })
+    if (route.distanceKm != null) {
+      primaryLine.bindTooltip(
+        `Active Route · ${route.distanceKm} km${route.durationMin != null ? ` (~${route.durationMin} min)` : ''}`,
+        { sticky: true }
+      )
+    }
+    primaryLine.addTo(layerGroup)
+  }
+}
+
+/**
+ * Fetch road-following driving directions and alternate routes from OSRM.
  */
 export async function fetchRoadRoute(
   waypoints: LatLngPoint[],
@@ -251,6 +399,7 @@ export async function fetchRoadRoute(
       durationMin: null,
       nextInstruction: null,
       isFallback: true,
+      alternatives: [],
     }
   }
 
@@ -270,6 +419,7 @@ export async function fetchRoadRoute(
           ? `Destination is right here (${formatDistance(directDistMeters)})`
           : `Continue straight ahead (${formatDistance(directDistMeters)})`,
       isFallback: false,
+      alternatives: [],
     }
   }
 
@@ -278,7 +428,7 @@ export async function fetchRoadRoute(
     originHeadingDeg != null && Number.isFinite(originHeadingDeg)
       ? `&bearings=${Math.round(((originHeadingDeg % 360) + 360) % 360)},45${';'.repeat(valid.length - 1)}`
       : ''
-  const url = `https://router.project-osrm.org/route/v1/driving/${coordParam}?overview=full&geometries=geojson&steps=true${bearingParam}`
+  const url = `https://router.project-osrm.org/route/v1/driving/${coordParam}?overview=full&geometries=geojson&steps=true&alternatives=true${bearingParam}`
 
   try {
     const res = await fetch(url, { signal })
@@ -290,6 +440,7 @@ export async function fetchRoadRoute(
         duration?: number
         geometry?: { coordinates?: Array<[number, number]> }
         legs?: Array<{
+          summary?: string
           steps?: Array<{
             name?: string
             distance?: number
@@ -299,23 +450,36 @@ export async function fetchRoadRoute(
       }>
     }
 
-    const route = data.routes?.[0]
-    const rawCoords = route?.geometry?.coordinates
+    const routes = data.routes || []
+    const primary = routes[0]
+    const rawCoords = primary?.geometry?.coordinates
     if (data.code !== 'Ok' || !rawCoords || rawCoords.length < 2) {
       throw new Error('No OSRM route geometry')
     }
 
-    const coordinates: [number, number][] = rawCoords.map(([lng, lat]) => [lat, lng])
-    const steps = route.legs?.[0]?.steps || []
-    const totalDist = Number(route.distance ?? directDistMeters)
-    const nextInstruction = buildNextInstruction(totalDist, steps)
+    const parseRouteEntry = (r: (typeof routes)[number]) => {
+      const coords: [number, number][] = (r.geometry?.coordinates || []).map(([lng, lat]) => [lat, lng])
+      const steps = r.legs?.[0]?.steps || []
+      const totalDist = Number(r.distance ?? directDistMeters)
+      return {
+        coordinates: coords,
+        distanceKm: r.distance != null ? Number((r.distance / 1000).toFixed(2)) : null,
+        durationMin: r.duration != null ? Math.max(1, Math.round(r.duration / 60)) : null,
+        nextInstruction: buildNextInstruction(totalDist, steps),
+        summary: r.legs?.[0]?.summary || null,
+      }
+    }
+
+    const primaryParsed = parseRouteEntry(primary)
+    const alternatives: AlternateRouteOption[] = routes
+      .slice(1)
+      .map(parseRouteEntry)
+      .filter((a) => a.coordinates.length >= 2)
 
     return {
-      coordinates,
-      distanceKm: route.distance != null ? Number((route.distance / 1000).toFixed(2)) : null,
-      durationMin: route.duration != null ? Math.max(1, Math.round(route.duration / 60)) : null,
-      nextInstruction,
+      ...primaryParsed,
       isFallback: false,
+      alternatives,
     }
   } catch {
     return {
@@ -324,6 +488,7 @@ export async function fetchRoadRoute(
       durationMin: Math.max(1, Math.round((directDistMeters / 1000 / 35) * 60)),
       nextInstruction: null,
       isFallback: true,
+      alternatives: [],
     }
   }
 }

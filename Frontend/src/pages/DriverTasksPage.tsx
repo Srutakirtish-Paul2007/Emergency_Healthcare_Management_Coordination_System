@@ -32,7 +32,10 @@ import {
   createPinIcon,
   createVehicleDirectionIcon,
   fetchRoadRoute,
+  promoteAlternateRouteIfDiverted,
+  renderRouteLayers,
   startRealGpsWatcher,
+  swapWithAlternateRoute,
   type RoadRouteResult,
 } from '../utils/navigation'
 
@@ -136,6 +139,7 @@ export function DriverTasksPage() {
   const [patientSyncedAt, setPatientSyncedAt] = useState<string>('')
   const [followVehicle, setFollowVehicle] = useState<boolean>(true)
   const [routeInfo, setRouteInfo] = useState<RoadRouteResult | null>(null)
+  const [rerouteNonce, setRerouteNonce] = useState<number>(0)
   const [nowMs, setNowMs] = useState(() => Date.now())
 
   const [isLoading, setIsLoading] = useState(true)
@@ -153,7 +157,9 @@ export function DriverTasksPage() {
   const selfMarkerRef = useRef<L.Marker | null>(null)
   const pickupMarkerRef = useRef<L.Marker | null>(null)
   const hospitalMarkerRef = useRef<L.Marker | null>(null)
-  const routePolylineRef = useRef<L.Polyline | null>(null)
+  const routeLayerGroupRef = useRef<L.LayerGroup | null>(null)
+  const routeInfoRef = useRef<RoadRouteResult | null>(null)
+  const lastRerouteMsRef = useRef<number>(0)
   const fittedTargetKeyRef = useRef<string>('')
   const followVehicleRef = useRef<boolean>(true)
   const driverCoordsRef = useRef<{ lat: number; lng: number; speedKmh: number; heading: number }>({
@@ -540,20 +546,69 @@ export function DriverTasksPage() {
     }
   }, [currentTrip, activeOffer, pickupLat, pickupLng, pickupLabel, hospitalLat, hospitalLng, hospitalLabel, isHospitalLeg])
 
+  useEffect(() => {
+    routeInfoRef.current = routeInfo
+  }, [routeInfo])
+
+  const selectAlternateRoute = useCallback((altIdx: number) => {
+    setRouteInfo((current) => {
+      if (!current) return current
+      return swapWithAlternateRoute(current, altIdx) || current
+    })
+  }, [])
+
+  // Render primary + alternate routes whenever routeInfo updates
+  useEffect(() => {
+    if (!routeLayerGroupRef.current) return
+    if (!routeInfo) {
+      routeLayerGroupRef.current.clearLayers()
+      return
+    }
+    renderRouteLayers(routeLayerGroupRef.current, routeInfo, '#0f766e', selectAlternateRoute)
+  }, [routeInfo, selectAlternateRoute])
+
+  // Detect when driver diverts onto another street and immediately promote alternate or recalculate route
+  useEffect(() => {
+    const current = routeInfoRef.current
+    if (!current || navDestLat == null || navDestLng == null) return
+    const { offRoute, promoted } = promoteAlternateRouteIfDiverted(driverCoords, current, 30)
+    if (!offRoute) return
+
+    if (promoted) {
+      const id = window.setTimeout(() => {
+        setRouteInfo(promoted)
+      }, 0)
+      return () => window.clearTimeout(id)
+    }
+
+    const now = Date.now()
+    if (now - lastRerouteMsRef.current >= 2500) {
+      lastRerouteMsRef.current = now
+      const id = window.setTimeout(() => {
+        setRerouteNonce((n) => n + 1)
+      }, 0)
+      return () => window.clearTimeout(id)
+    }
+  }, [driverCoords, navDestLat, navDestLng])
+
   const routeOriginLat = Math.round(driverCoords.lat * 10000) / 10000
   const routeOriginLng = Math.round(driverCoords.lng * 10000) / 10000
   const routeHeading = driverSpeedKmh > 3 ? Math.round(driverHeading / 15) * 15 : null
 
-  // Fetch road-following OSRM route directions for active leg
+  // Fetch road-following OSRM route directions + alternate routes for active leg
   useEffect(() => {
     const map = mapRef.current
     if (!map || navDestLat == null || navDestLng == null) {
-      if (routePolylineRef.current) {
-        routePolylineRef.current.remove()
-        routePolylineRef.current = null
+      if (routeLayerGroupRef.current) {
+        routeLayerGroupRef.current.clearLayers()
       }
+      routeInfoRef.current = null
       setRouteInfo(null)
       return
+    }
+
+    if (!routeLayerGroupRef.current) {
+      routeLayerGroupRef.current = L.layerGroup().addTo(map)
     }
 
     const controller = new AbortController()
@@ -567,26 +622,17 @@ export function DriverTasksPage() {
         routeHeading
       )
       if (controller.signal.aborted || !mapRef.current) return
-      setRouteInfo(route)
-
-      if (!routePolylineRef.current) {
-        routePolylineRef.current = L.polyline(route.coordinates, {
-          color: '#0f766e',
-          weight: 5,
-          opacity: 0.9,
-          dashArray: route.isFallback ? '6 6' : undefined,
-        }).addTo(mapRef.current)
-      } else {
-        routePolylineRef.current.setLatLngs(route.coordinates)
-        routePolylineRef.current.setStyle({ dashArray: route.isFallback ? '6 6' : undefined })
-      }
-    }, 350)
+      const enriched: RoadRouteResult =
+        rerouteNonce > 0 ? { ...route, reroutedAt: new Date().toISOString() } : route
+      routeInfoRef.current = enriched
+      setRouteInfo(enriched)
+    }, rerouteNonce > 0 ? 50 : 300)
 
     return () => {
       controller.abort()
       window.clearTimeout(timer)
     }
-  }, [navDestLat, navDestLng, routeOriginLat, routeOriginLng, routeHeading])
+  }, [navDestLat, navDestLng, routeOriginLat, routeOriginLng, routeHeading, rerouteNonce])
 
   useEffect(() => {
     return () => {
@@ -1072,17 +1118,38 @@ export function DriverTasksPage() {
           {routeInfo && (
             <div
               className="form-alert success"
-              style={{ marginBottom: 10, padding: '8px 12px', fontSize: 13, justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
+              style={{ marginBottom: 10, padding: '8px 12px', fontSize: 13, flexDirection: 'column', alignItems: 'stretch', gap: 6 }}
             >
-              <span>
-                <FiCompass size={14} style={{ marginRight: 6 }} />
-                <strong>{isHospitalLeg ? 'To Hospital:' : 'To Patient Pickup:'}</strong>{' '}
-                {routeInfo.nextInstruction || 'Follow highlighted road route'}
-              </span>
-              {routeInfo.distanceKm != null && (
-                <strong>
-                  {routeInfo.distanceKm} km · ~{routeInfo.durationMin} min
-                </strong>
+              <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                <span>
+                  <FiCompass size={14} style={{ marginRight: 6 }} />
+                  <strong>{isHospitalLeg ? 'To Hospital:' : 'To Patient Pickup:'}</strong>{' '}
+                  {routeInfo.nextInstruction || 'Follow highlighted road route'}
+                  {routeInfo.reroutedAt && (
+                    <small style={{ marginLeft: 6, fontWeight: 700, color: '#0f766e' }}>(Rerouted)</small>
+                  )}
+                </span>
+                {routeInfo.distanceKm != null && (
+                  <strong>
+                    {routeInfo.distanceKm} km · ~{routeInfo.durationMin} min
+                  </strong>
+                )}
+              </div>
+              {routeInfo.alternatives.length > 0 && (
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <small style={{ color: '#0f172a', fontWeight: 700 }}>Alternate routes (dashed blue):</small>
+                  {routeInfo.alternatives.map((alt, idx) => (
+                    <button
+                      key={`alt-${idx}`}
+                      type="button"
+                      className="button button-small button-secondary"
+                      style={{ padding: '2px 8px', fontSize: 11.5 }}
+                      onClick={() => selectAlternateRoute(idx)}
+                    >
+                      Alt {idx + 1}: {alt.distanceKm} km (~{alt.durationMin}m)
+                    </button>
+                  ))}
+                </div>
               )}
             </div>
           )}
