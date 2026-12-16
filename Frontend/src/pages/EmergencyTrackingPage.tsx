@@ -19,6 +19,12 @@ import { Link, useParams } from 'react-router-dom'
 import { api, getApiError } from '../api/client'
 import { getAuthToken } from '../context/authStorage'
 import { useSocket } from '../hooks/useSocket'
+import {
+  createPinIcon,
+  createVehicleDirectionIcon,
+  fetchRoadRoute,
+  type RoadRouteResult,
+} from '../utils/navigation'
 
 type BookingDetails = {
   booking: {
@@ -116,15 +122,6 @@ const STATUS_TIMELINE = [
   { key: 'ADMITTED', label: 'Admitted to IPD' },
 ]
 
-function createMarkerIcon(bgColor: string, label: string) {
-  return L.divIcon({
-    className: 'carebridge-map-pin',
-    html: `<div style="background:${bgColor};color:#fff;font-weight:800;font-size:12px;padding:6px 10px;border-radius:999px;border:2px solid #fff;box-shadow:0 6px 16px rgba(0,0,0,0.28);white-space:nowrap;">${label}</div>`,
-    iconSize: [110, 32],
-    iconAnchor: [55, 16],
-  })
-}
-
 export function EmergencyTrackingPage() {
   const { bookingId } = useParams<{ bookingId: string }>()
   const { socket, isConnected } = useSocket()
@@ -132,7 +129,14 @@ export function EmergencyTrackingPage() {
   const [details, setDetails] = useState<BookingDetails | null>(null)
   const [history, setHistory] = useState<GpsPoint[]>([])
   const [eta, setEta] = useState<EtaInfo | null>(null)
-  const [livePosition, setLivePosition] = useState<{ lat: number; lng: number; speed?: number | null } | null>(null)
+  const [livePosition, setLivePosition] = useState<{
+    lat: number
+    lng: number
+    speed?: number | null
+    heading?: number | null
+  } | null>(null)
+  const [followVehicle, setFollowVehicle] = useState(true)
+  const [routeInfo, setRouteInfo] = useState<RoadRouteResult | null>(null)
   const [dispatchMessage, setDispatchMessage] = useState('')
   const [noDriverFound, setNoDriverFound] = useState(false)
   const [isLoading, setIsLoading] = useState(true)
@@ -145,6 +149,13 @@ export function EmergencyTrackingPage() {
   const pickupMarkerRef = useRef<L.Marker | null>(null)
   const hospitalMarkerRef = useRef<L.Marker | null>(null)
   const polylineRef = useRef<L.Polyline | null>(null)
+  const trailPolylineRef = useRef<L.Polyline | null>(null)
+  const hasFittedRef = useRef<string>('')
+  const followVehicleRef = useRef<boolean>(true)
+
+  useEffect(() => {
+    followVehicleRef.current = followVehicle
+  }, [followVehicle])
 
   const fetchTrackingData = useCallback(async () => {
     if (!bookingId) return
@@ -167,6 +178,7 @@ export function EmergencyTrackingPage() {
           lat: detailRes.data.latestGps.lat,
           lng: detailRes.data.latestGps.lng,
           speed: detailRes.data.latestGps.speed,
+          heading: detailRes.data.latestGps.heading,
         })
       }
     } catch (err) {
@@ -191,7 +203,7 @@ export function EmergencyTrackingPage() {
 
     const onLocationUpdate = (payload: { bookingId?: number; lat: number; lng: number; speed?: number | null; heading?: number | null; timestamp: string }) => {
       if (String(payload.bookingId) !== String(bookingId)) return
-      setLivePosition({ lat: payload.lat, lng: payload.lng, speed: payload.speed })
+      setLivePosition({ lat: payload.lat, lng: payload.lng, speed: payload.speed, heading: payload.heading })
       setHistory((prev) => [
         ...prev,
         {
@@ -255,7 +267,7 @@ export function EmergencyTrackingPage() {
     }
   }, [socket, bookingId, fetchTrackingData])
 
-  // Initialize Leaflet map once container & coordinates exist
+  // Initialize Leaflet map once and keep markers + follow-vehicle camera smooth (never resets user zoom)
   useEffect(() => {
     if (!mapContainerRef.current || !details) return
 
@@ -263,14 +275,18 @@ export function EmergencyTrackingPage() {
     const pickupLng = Number(details.booking.pickup_lng ?? details.hospital?.longitude ?? 87.3119)
     const hospLat = Number(details.hospital?.latitude ?? pickupLat)
     const hospLng = Number(details.hospital?.longitude ?? pickupLng)
-    const ambLat = livePosition?.lat ?? Number(details.ambulance?.current_latitude ?? pickupLat)
-    const ambLng = livePosition?.lng ?? Number(details.ambulance?.current_longitude ?? pickupLng)
+    const ambLat = livePosition?.lat ?? Number(details.ambulance?.current_latitude ?? hospLat)
+    const ambLng = livePosition?.lng ?? Number(details.ambulance?.current_longitude ?? hospLng)
+    const heading = Number(livePosition?.heading ?? 0)
 
     if (!mapRef.current) {
-      const map = L.map(mapContainerRef.current).setView([ambLat, ambLng], 13)
+      const map = L.map(mapContainerRef.current).setView([ambLat, ambLng], 15)
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '&copy; OpenStreetMap contributors',
       }).addTo(map)
+      map.on('dragstart', () => {
+        setFollowVehicle(false)
+      })
       mapRef.current = map
     }
 
@@ -278,7 +294,8 @@ export function EmergencyTrackingPage() {
 
     if (!pickupMarkerRef.current) {
       pickupMarkerRef.current = L.marker([pickupLat, pickupLng], {
-        icon: createMarkerIcon('#d97706', 'Pickup'),
+        icon: createPinIcon('#d97706', 'Pickup'),
+        zIndexOffset: 600,
       })
         .addTo(map)
         .bindPopup(`<strong>Pickup Location</strong><br/>${details.booking.pickup_address}`)
@@ -288,7 +305,8 @@ export function EmergencyTrackingPage() {
 
     if (!hospitalMarkerRef.current && details.hospital) {
       hospitalMarkerRef.current = L.marker([hospLat, hospLng], {
-        icon: createMarkerIcon('#087f82', details.hospital.hospital_name),
+        icon: createPinIcon('#087f82', details.hospital.hospital_name),
+        zIndexOffset: 500,
       })
         .addTo(map)
         .bindPopup(`<strong>${details.hospital.hospital_name}</strong><br/>${details.hospital.address}`)
@@ -299,35 +317,94 @@ export function EmergencyTrackingPage() {
     if (details.ambulance) {
       if (!ambMarkerRef.current) {
         ambMarkerRef.current = L.marker([ambLat, ambLng], {
-          icon: createMarkerIcon('#dc2626', `Ambulance ${details.ambulance.vehicle_number}`),
+          icon: createVehicleDirectionIcon(`Ambulance ${details.ambulance.vehicle_number}`, heading, '#dc2626'),
+          zIndexOffset: 1000,
         })
           .addTo(map)
           .bindPopup(`<strong>${details.ambulance.vehicle_number}</strong><br/>Type: ${details.ambulance.type.toUpperCase()}`)
       } else {
         ambMarkerRef.current.setLatLng([ambLat, ambLng])
+        ambMarkerRef.current.setIcon(
+          createVehicleDirectionIcon(`Ambulance ${details.ambulance.vehicle_number}`, heading, '#dc2626')
+        )
+      }
+
+      if (followVehicleRef.current && livePosition) {
+        map.panTo([ambLat, ambLng], { animate: true })
       }
     }
 
     const trailCoords: L.LatLngExpression[] = history.map((pt) => [pt.lat, pt.lng])
-    if (trailCoords.length === 0) {
-      trailCoords.push([ambLat, ambLng], [pickupLat, pickupLng], [hospLat, hospLng])
-    } else {
-      trailCoords.push([hospLat, hospLng])
+    if (trailCoords.length >= 2) {
+      if (!trailPolylineRef.current) {
+        trailPolylineRef.current = L.polyline(trailCoords, { color: '#dc2626', weight: 3, opacity: 0.55 }).addTo(map)
+      } else {
+        trailPolylineRef.current.setLatLngs(trailCoords)
+      }
     }
 
-    if (!polylineRef.current) {
-      polylineRef.current = L.polyline(trailCoords, { color: '#087f82', weight: 4, dashArray: '6 6' }).addTo(map)
-    } else {
-      polylineRef.current.setLatLngs(trailCoords)
+    const fitKey = `${details.booking.id}:${details.ambulance?.id || 'none'}`
+    if (hasFittedRef.current !== fitKey) {
+      const bounds = L.latLngBounds([
+        [pickupLat, pickupLng],
+        [hospLat, hospLng],
+        [ambLat, ambLng],
+      ])
+      map.fitBounds(bounds.pad(0.25), { maxZoom: 15 })
+      hasFittedRef.current = fitKey
     }
-
-    const bounds = L.latLngBounds([
-      [pickupLat, pickupLng],
-      [hospLat, hospLng],
-      [ambLat, ambLng],
-    ])
-    map.fitBounds(bounds.pad(0.25), { maxZoom: 15 })
   }, [details, livePosition, history])
+
+  const routeAmbLat =
+    Math.round(
+      (livePosition?.lat ?? Number(details?.ambulance?.current_latitude ?? details?.hospital?.latitude ?? 0)) * 2000
+    ) / 2000
+  const routeAmbLng =
+    Math.round(
+      (livePosition?.lng ?? Number(details?.ambulance?.current_longitude ?? details?.hospital?.longitude ?? 0)) * 2000
+    ) / 2000
+
+  // Real OSRM road route for active ambulance leg
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !details) return
+    const pickupLat = Number(details.booking.pickup_lat ?? details.hospital?.latitude ?? 23.5204)
+    const pickupLng = Number(details.booking.pickup_lng ?? details.hospital?.longitude ?? 87.3119)
+    const hospLat = Number(details.hospital?.latitude ?? pickupLat)
+    const hospLng = Number(details.hospital?.longitude ?? pickupLng)
+    const isHospitalLeg = ['ARRIVED_PICKUP', 'EN_ROUTE_HOSPITAL', 'ARRIVED_HOSPITAL'].includes(details.booking.status)
+    const destLat = isHospitalLeg ? hospLat : pickupLat
+    const destLng = isHospitalLeg ? hospLng : pickupLng
+
+    const controller = new AbortController()
+    const timer = window.setTimeout(async () => {
+      const route = await fetchRoadRoute(
+        [
+          { lat: routeAmbLat, lng: routeAmbLng },
+          { lat: destLat, lng: destLng },
+        ],
+        controller.signal
+      )
+      if (controller.signal.aborted || !mapRef.current) return
+      setRouteInfo(route)
+      if (!polylineRef.current) {
+        polylineRef.current = L.polyline(route.coordinates, {
+          color: '#087f82',
+          weight: 5,
+          opacity: 0.88,
+          dashArray: route.isFallback ? '6 6' : undefined,
+        }).addTo(mapRef.current)
+      } else {
+        polylineRef.current.setLatLngs(route.coordinates)
+        polylineRef.current.setStyle({ dashArray: route.isFallback ? '6 6' : undefined })
+      }
+    }, 350)
+
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [details, routeAmbLat, routeAmbLng])
 
   useEffect(() => {
     return () => {
@@ -459,14 +536,51 @@ export function EmergencyTrackingPage() {
           <div className="doctor-layout-grid">
             {/* Left: Live Leaflet Map */}
             <section className="clinical-dossier-panel" style={{ padding: 16 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                <strong style={{ fontSize: 15, color: 'var(--ink)' }}>Live Ambulance & Route Map</strong>
-                {livePosition && (
-                  <small style={{ color: 'var(--muted)', fontFamily: 'monospace' }}>
-                    {livePosition.lat.toFixed(5)}, {livePosition.lng.toFixed(5)}
-                    {livePosition.speed ? ` · ${livePosition.speed} km/h` : ''}
-                  </small>
-                )}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+                <div>
+                  <strong style={{ fontSize: 15, color: 'var(--ink)' }}>Live Ambulance & Route Map</strong>
+                  {livePosition && (
+                    <small style={{ display: 'block', color: 'var(--muted)', fontFamily: 'monospace' }}>
+                      {livePosition.lat.toFixed(5)}, {livePosition.lng.toFixed(5)}
+                      {livePosition.speed ? ` · ${livePosition.speed} km/h` : ''}
+                      {routeInfo?.distanceKm != null ? ` · Road: ${routeInfo.distanceKm} km (~${routeInfo.durationMin} min)` : ''}
+                    </small>
+                  )}
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className={`button button-small ${followVehicle ? '' : 'button-secondary'}`}
+                    onClick={() => {
+                      setFollowVehicle((prev) => {
+                        const next = !prev
+                        if (next && mapRef.current && livePosition) {
+                          mapRef.current.panTo([livePosition.lat, livePosition.lng], { animate: true })
+                        }
+                        return next
+                      })
+                    }}
+                  >
+                    <FiNavigation size={13} /> {followVehicle ? 'Following Ambulance' : 'Follow Ambulance'}
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-small button-secondary"
+                    onClick={() => {
+                      if (!mapRef.current || !details) return
+                      const pLat = Number(details.booking.pickup_lat ?? details.hospital?.latitude ?? 23.5204)
+                      const pLng = Number(details.booking.pickup_lng ?? details.hospital?.longitude ?? 87.3119)
+                      const hLat = Number(details.hospital?.latitude ?? pLat)
+                      const hLng = Number(details.hospital?.longitude ?? pLng)
+                      const aLat = livePosition?.lat ?? Number(details.ambulance?.current_latitude ?? hLat)
+                      const aLng = livePosition?.lng ?? Number(details.ambulance?.current_longitude ?? hLng)
+                      setFollowVehicle(false)
+                      mapRef.current.fitBounds(L.latLngBounds([[pLat, pLng], [hLat, hLng], [aLat, aLng]]).pad(0.25), { maxZoom: 15 })
+                    }}
+                  >
+                    Fit Route
+                  </button>
+                </div>
               </div>
               <div
                 ref={mapContainerRef}

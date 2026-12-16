@@ -8,6 +8,7 @@ import {
   FiCompass,
   FiHome,
   FiMapPin,
+  FiNavigation,
   FiPause,
   FiPhoneCall,
   FiPlay,
@@ -18,6 +19,15 @@ import {
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, getApiError } from '../api/client'
 import { getAuthToken } from '../context/authStorage'
+import { useSocket } from '../hooks/useSocket'
+import {
+  buildGoogleMapsDirectionsUrl,
+  createPinIcon,
+  createVehicleDirectionIcon,
+  fetchRoadRoute,
+  startRealGpsWatcher,
+  type RoadRouteResult,
+} from '../utils/navigation'
 
 type TripDetailResponse = {
   booking: {
@@ -45,24 +55,27 @@ type TripDetailResponse = {
   latestGps: {
     lat: number
     lng: number
+    speed?: number | null
+    heading?: number | null
   } | null
-}
-
-function pinIcon(color: string, text: string) {
-  return L.divIcon({
-    className: 'carebridge-map-pin',
-    html: `<div style="background:${color};color:#fff;font-weight:800;font-size:12px;padding:5px 10px;border-radius:999px;border:2px solid #fff;box-shadow:0 4px 12px rgba(0,0,0,0.28);white-space:nowrap;">${text}</div>`,
-    iconSize: [100, 30],
-    iconAnchor: [50, 15],
-  })
+  ambulance?: {
+    current_latitude?: string | number | null
+    current_longitude?: string | number | null
+    vehicle_number?: string | null
+  } | null
 }
 
 export function DriverTripDetailPage() {
   const { bookingId } = useParams<{ bookingId: string }>()
   const navigate = useNavigate()
+  const { socket } = useSocket()
 
   const [trip, setTrip] = useState<TripDetailResponse | null>(null)
   const [driverPos, setDriverPos] = useState<{ lat: number; lng: number } | null>(null)
+  const [driverHeading, setDriverHeading] = useState<number>(0)
+  const [driverSpeedKmh, setDriverSpeedKmh] = useState<number>(0)
+  const [followVehicle, setFollowVehicle] = useState<boolean>(true)
+  const [routeInfo, setRouteInfo] = useState<RoadRouteResult | null>(null)
   const [isGpsRunning, setIsGpsRunning] = useState(false)
   const [isUpdating, setIsUpdating] = useState(false)
   const [error, setError] = useState('')
@@ -71,7 +84,29 @@ export function DriverTripDetailPage() {
   const mapContainerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<L.Map | null>(null)
   const driverMarkerRef = useRef<L.Marker | null>(null)
+  const pickupMarkerRef = useRef<L.Marker | null>(null)
+  const hospitalMarkerRef = useRef<L.Marker | null>(null)
+  const routePolylineRef = useRef<L.Polyline | null>(null)
+  const hasFittedRef = useRef<string>('')
+  const followVehicleRef = useRef<boolean>(true)
+  const driverPosRef = useRef<{ lat: number; lng: number; speedKmh: number; heading: number } | null>(null)
+  const stopWatchRef = useRef<(() => void) | null>(null)
   const gpsTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    followVehicleRef.current = followVehicle
+  }, [followVehicle])
+
+  useEffect(() => {
+    if (driverPos) {
+      driverPosRef.current = {
+        lat: driverPos.lat,
+        lng: driverPos.lng,
+        speedKmh: driverSpeedKmh,
+        heading: driverHeading,
+      }
+    }
+  }, [driverPos, driverSpeedKmh, driverHeading])
 
   const loadTrip = useCallback(async () => {
     if (!bookingId) return
@@ -82,7 +117,14 @@ export function DriverTripDetailPage() {
       setError('')
       setTrip(data)
       if (data.latestGps) {
-        setDriverPos({ lat: data.latestGps.lat, lng: data.latestGps.lng })
+        setDriverPos({ lat: Number(data.latestGps.lat), lng: Number(data.latestGps.lng) })
+        if (data.latestGps.heading != null) setDriverHeading(Number(data.latestGps.heading))
+        if (data.latestGps.speed != null) setDriverSpeedKmh(Number(data.latestGps.speed))
+      } else if (data.ambulance?.current_latitude != null && data.ambulance?.current_longitude != null) {
+        setDriverPos({
+          lat: Number(data.ambulance.current_latitude),
+          lng: Number(data.ambulance.current_longitude),
+        })
       }
     } catch (err) {
       setError(getApiError(err))
@@ -97,32 +139,134 @@ export function DriverTripDetailPage() {
   }, [loadTrip])
 
   useEffect(() => {
-    if (!mapContainerRef.current || !trip) return
-    const pLat = Number(trip.booking.pickup_lat ?? 23.525)
-    const pLng = Number(trip.booking.pickup_lng ?? 87.318)
-    const hLat = Number(trip.hospital?.latitude ?? 23.5204)
-    const hLng = Number(trip.hospital?.longitude ?? 87.3119)
-    const dLat = driverPos?.lat ?? pLat
-    const dLng = driverPos?.lng ?? pLng
+    if (!socket || !bookingId) return
+    socket.emit('join_booking', bookingId)
+    const onLocation = (payload: { bookingId?: number; lat: number; lng: number; speed?: number | null; heading?: number | null }) => {
+      if (String(payload.bookingId) !== String(bookingId)) return
+      setDriverPos({ lat: payload.lat, lng: payload.lng })
+      if (payload.heading != null) setDriverHeading(Number(payload.heading))
+      if (payload.speed != null) setDriverSpeedKmh(Number(payload.speed))
+    }
+    const onUpdate = (payload: { bookingId?: number }) => {
+      if (payload.bookingId && String(payload.bookingId) !== String(bookingId)) return
+      void loadTrip()
+    }
+    socket.on('ambulance_location_updated', onLocation)
+    socket.on('emergency_booking_updated', onUpdate)
+    return () => {
+      socket.emit('leave_booking', bookingId)
+      socket.off('ambulance_location_updated', onLocation)
+      socket.off('emergency_booking_updated', onUpdate)
+    }
+  }, [socket, bookingId, loadTrip])
+
+  const pLat = trip ? Number(trip.booking.pickup_lat ?? 23.525) : null
+  const pLng = trip ? Number(trip.booking.pickup_lng ?? 87.318) : null
+  const hLat = trip ? Number(trip.hospital?.latitude ?? 23.5204) : null
+  const hLng = trip ? Number(trip.hospital?.longitude ?? 87.3119) : null
+  const isHospitalLeg =
+    trip != null && ['ARRIVED_PICKUP', 'EN_ROUTE_HOSPITAL', 'ARRIVED_HOSPITAL'].includes(trip.booking.status)
+  const navDestLat = isHospitalLeg ? hLat : pLat
+  const navDestLng = isHospitalLeg ? hLng : pLng
+
+  useEffect(() => {
+    if (!mapContainerRef.current || !trip || pLat == null || pLng == null || hLat == null || hLng == null) return
+    const dLat = driverPos?.lat ?? hLat
+    const dLng = driverPos?.lng ?? hLng
 
     if (!mapRef.current) {
-      const map = L.map(mapContainerRef.current).setView([dLat, dLng], 13)
+      const map = L.map(mapContainerRef.current).setView([dLat, dLng], 15)
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '&copy; OpenStreetMap contributors',
       }).addTo(map)
-      L.marker([pLat, pLng], { icon: pinIcon('#d97706', 'Pickup') }).addTo(map)
-      L.marker([hLat, hLng], { icon: pinIcon('#087f82', trip.hospital?.hospital_name || 'Hospital') }).addTo(map)
-      driverMarkerRef.current = L.marker([dLat, dLng], { icon: pinIcon('#dc2626', 'You (Ambulance)') }).addTo(map)
-      L.polyline([[dLat, dLng], [pLat, pLng], [hLat, hLng]], { color: '#087f82', dashArray: '6 6' }).addTo(map)
-      map.fitBounds(L.latLngBounds([[pLat, pLng], [hLat, hLng], [dLat, dLng]]).pad(0.25))
+
+      map.on('dragstart', () => {
+        setFollowVehicle(false)
+      })
+
+      pickupMarkerRef.current = L.marker([pLat, pLng], {
+        icon: createPinIcon('#d97706', `Pickup: ${trip.booking.patient_name}`),
+        zIndexOffset: 600,
+      })
+        .addTo(map)
+        .bindPopup(`<strong>Pickup Location</strong><br/>${trip.booking.pickup_address}`)
+
+      hospitalMarkerRef.current = L.marker([hLat, hLng], {
+        icon: createPinIcon('#087f82', trip.hospital?.hospital_name || 'Hospital'),
+        zIndexOffset: 500,
+      })
+        .addTo(map)
+        .bindPopup(`<strong>${trip.hospital?.hospital_name || 'Hospital'}</strong><br/>${trip.hospital?.address || ''}`)
+
+      driverMarkerRef.current = L.marker([dLat, dLng], {
+        icon: createVehicleDirectionIcon(trip.ambulance?.vehicle_number || 'Ambulance', driverHeading, '#dc2626'),
+        zIndexOffset: 1000,
+      }).addTo(map)
+
       mapRef.current = map
-    } else if (driverMarkerRef.current) {
-      driverMarkerRef.current.setLatLng([dLat, dLng])
+    } else {
+      pickupMarkerRef.current?.setLatLng([pLat, pLng])
+      hospitalMarkerRef.current?.setLatLng([hLat, hLng])
+      if (driverMarkerRef.current) {
+        driverMarkerRef.current.setLatLng([dLat, dLng])
+        driverMarkerRef.current.setIcon(
+          createVehicleDirectionIcon(trip.ambulance?.vehicle_number || 'Ambulance', driverHeading, '#dc2626')
+        )
+      }
+      if (followVehicleRef.current && driverPos) {
+        mapRef.current.panTo([dLat, dLng], { animate: true })
+      }
     }
-  }, [trip, driverPos])
+
+    const fitKey = `${trip.booking.id}:${isHospitalLeg ? 'hosp' : 'pickup'}`
+    if (hasFittedRef.current !== fitKey && mapRef.current) {
+      mapRef.current.fitBounds(L.latLngBounds([[pLat, pLng], [hLat, hLng], [dLat, dLng]]).pad(0.25), { maxZoom: 16 })
+      hasFittedRef.current = fitKey
+    }
+  }, [trip, driverPos, driverHeading, pLat, pLng, hLat, hLng, isHospitalLeg])
+
+  const routeOriginLat = Math.round((driverPos?.lat ?? hLat ?? 0) * 2000) / 2000
+  const routeOriginLng = Math.round((driverPos?.lng ?? hLng ?? 0) * 2000) / 2000
+
+  // Real OSRM road route for active leg
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !trip || navDestLat == null || navDestLng == null) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(async () => {
+      const route = await fetchRoadRoute(
+        [
+          { lat: routeOriginLat, lng: routeOriginLng },
+          { lat: navDestLat, lng: navDestLng },
+        ],
+        controller.signal
+      )
+      if (controller.signal.aborted || !mapRef.current) return
+      setRouteInfo(route)
+      if (!routePolylineRef.current) {
+        routePolylineRef.current = L.polyline(route.coordinates, {
+          color: '#0f766e',
+          weight: 5,
+          opacity: 0.9,
+          dashArray: route.isFallback ? '6 6' : undefined,
+        }).addTo(mapRef.current)
+      } else {
+        routePolylineRef.current.setLatLngs(route.coordinates)
+        routePolylineRef.current.setStyle({ dashArray: route.isFallback ? '6 6' : undefined })
+      }
+    }, 350)
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [trip, navDestLat, navDestLng, routeOriginLat, routeOriginLng])
 
   useEffect(() => {
     return () => {
+      if (stopWatchRef.current) {
+        stopWatchRef.current()
+        stopWatchRef.current = null
+      }
       if (gpsTimerRef.current) window.clearInterval(gpsTimerRef.current)
       if (mapRef.current) {
         mapRef.current.remove()
@@ -131,9 +275,21 @@ export function DriverTripDetailPage() {
     }
   }, [])
 
+  const fitFullRoute = () => {
+    if (!mapRef.current || pLat == null || pLng == null || hLat == null || hLng == null) return
+    const dLat = driverPos?.lat ?? hLat
+    const dLng = driverPos?.lng ?? hLng
+    setFollowVehicle(false)
+    mapRef.current.fitBounds(L.latLngBounds([[pLat, pLng], [hLat, hLng], [dLat, dLng]]).pad(0.25), { maxZoom: 16 })
+  }
+
   const startOrSimulateGps = async () => {
     if (!bookingId || !trip) return
     if (isGpsRunning) {
+      if (stopWatchRef.current) {
+        stopWatchRef.current()
+        stopWatchRef.current = null
+      }
       if (gpsTimerRef.current) window.clearInterval(gpsTimerRef.current)
       gpsTimerRef.current = null
       setIsGpsRunning(false)
@@ -155,32 +311,42 @@ export function DriverTripDetailPage() {
         { headers }
       )
       setIsGpsRunning(true)
-      setNotice('Live GPS broadcasting active')
+      setFollowVehicle(true)
+      setNotice('Live device GPS broadcasting active')
       await loadTrip()
 
-      let step = 0
-      const startLat = driverPos?.lat ?? Number(trip.booking.pickup_lat ?? 23.516)
-      const startLng = driverPos?.lng ?? Number(trip.booking.pickup_lng ?? 87.306)
-      const destLat = Number(trip.hospital?.latitude ?? 23.5204)
-      const destLng = Number(trip.hospital?.longitude ?? 87.3119)
-
-      const sendPing = async () => {
-        step = (step + 1) % 12
-        const frac = step / 11
-        const lat = Number((startLat + (destLat - startLat) * frac).toFixed(6))
-        const lng = Number((startLng + (destLng - startLng) * frac).toFixed(6))
-        setDriverPos({ lat, lng })
+      const postLocation = async (lat: number, lng: number, speed: number, heading: number) => {
         await api
           .post(
             '/api/amb_gps/location',
-            { ambulanceId: data.ambulanceId, bookingId: Number(bookingId), lat, lng, speed: 44, heading: 75 },
+            { ambulanceId: data.ambulanceId, bookingId: Number(bookingId), lat, lng, speed, heading },
             { headers }
           )
           .catch(() => {})
       }
 
-      void sendPing()
-      gpsTimerRef.current = window.setInterval(() => void sendPing(), data.gpsIntervalMs || 4000)
+      if (stopWatchRef.current) stopWatchRef.current()
+      stopWatchRef.current = startRealGpsWatcher(
+        driverPosRef.current,
+        (sample) => {
+          setDriverPos({ lat: sample.lat, lng: sample.lng })
+          setDriverHeading(sample.heading)
+          setDriverSpeedKmh(sample.speedKmh)
+          void postLocation(sample.lat, sample.lng, sample.speedKmh, sample.heading)
+        },
+        (msg) => setError(msg)
+      )
+
+      if (driverPosRef.current) {
+        const curr = driverPosRef.current
+        void postLocation(curr.lat, curr.lng, curr.speedKmh, curr.heading)
+      }
+      gpsTimerRef.current = window.setInterval(() => {
+        if (driverPosRef.current) {
+          const latest = driverPosRef.current
+          void postLocation(latest.lat, latest.lng, latest.speedKmh, latest.heading)
+        }
+      }, data.gpsIntervalMs || 4000)
     } catch (err) {
       setError(getApiError(err))
     } finally {
@@ -249,10 +415,67 @@ export function DriverTripDetailPage() {
       {trip && (
         <div className="doctor-layout-grid">
           <section className="clinical-dossier-panel" style={{ padding: 16 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 10 }}>
-              <strong>Trip #{trip.booking.id} Route Map</strong>
-              <span className="queue-pill queue-calling">{trip.booking.status.replace(/_/g, ' ')}</span>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+              <div>
+                <strong>Trip #{trip.booking.id} Live Route Map</strong>
+                {driverPos && (
+                  <small style={{ display: 'block', fontFamily: 'monospace', color: 'var(--muted)' }}>
+                    {driverPos.lat.toFixed(5)}, {driverPos.lng.toFixed(5)}
+                    {driverSpeedKmh > 0 ? ` · ${driverSpeedKmh} km/h` : ''}
+                  </small>
+                )}
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  className={`button button-small ${followVehicle ? '' : 'button-secondary'}`}
+                  onClick={() => {
+                    setFollowVehicle((prev) => {
+                      const next = !prev
+                      if (next && mapRef.current && driverPos) {
+                        mapRef.current.panTo([driverPos.lat, driverPos.lng], { animate: true })
+                      }
+                      return next
+                    })
+                  }}
+                >
+                  <FiNavigation size={13} /> {followVehicle ? 'Following Vehicle' : 'Follow Vehicle'}
+                </button>
+                <button type="button" className="button button-small button-secondary" onClick={fitFullRoute}>
+                  Fit Route
+                </button>
+                {navDestLat != null && navDestLng != null && (
+                  <a
+                    className="button button-small button-secondary"
+                    href={buildGoogleMapsDirectionsUrl(navDestLat, navDestLng, driverPos)}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Open Maps
+                  </a>
+                )}
+                <span className="queue-pill queue-calling">{trip.booking.status.replace(/_/g, ' ')}</span>
+              </div>
             </div>
+
+            {routeInfo && (
+              <div
+                className="form-alert success"
+                style={{ marginBottom: 10, padding: '8px 12px', fontSize: 13, justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
+              >
+                <span>
+                  <FiCompass size={14} style={{ marginRight: 6 }} />
+                  <strong>{isHospitalLeg ? 'To Hospital:' : 'To Patient Pickup:'}</strong>{' '}
+                  {routeInfo.nextInstruction || 'Follow highlighted road route'}
+                </span>
+                {routeInfo.distanceKm != null && (
+                  <strong>
+                    {routeInfo.distanceKm} km · ~{routeInfo.durationMin} min
+                  </strong>
+                )}
+              </div>
+            )}
+
             <div ref={mapContainerRef} style={{ width: '100%', height: 420, borderRadius: 14, border: '1px solid var(--line)' }} />
           </section>
 
@@ -264,16 +487,37 @@ export function DriverTripDetailPage() {
             </p>
 
             <div className="dossier-sections" style={{ marginBottom: 16 }}>
-              <div className="dossier-item">
-                <div className="item-title"><FiMapPin size={14} /> Pickup Address</div>
-                <p>
-                  {trip.booking.pickup_address}
-                  <br />
-                  <a href={`tel:${trip.booking.contact_phone}`} className="phone-link">
-                    <FiPhoneCall size={13} /> Call Patient ({trip.booking.contact_phone})
-                  </a>
-                </p>
-              </div>
+                <div className="dossier-item">
+                  <div className="item-title"><FiMapPin size={14} /> Pickup Address</div>
+                  <p>
+                    {trip.booking.pickup_address}
+                    {pLat != null && pLng != null && (
+                      <>
+                        <br />
+                        <small style={{ fontFamily: 'monospace', color: 'var(--muted)' }}>
+                          GPS: {pLat.toFixed(5)}, {pLng.toFixed(5)}
+                        </small>
+                      </>
+                    )}
+                    <br />
+                    <a href={`tel:${trip.booking.contact_phone}`} className="phone-link">
+                      <FiPhoneCall size={13} /> Call Patient ({trip.booking.contact_phone})
+                    </a>
+                    {pLat != null && pLng != null && (
+                      <>
+                        {' · '}
+                        <a
+                          href={buildGoogleMapsDirectionsUrl(pLat, pLng, driverPos)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="phone-link"
+                        >
+                          <FiNavigation size={13} /> Navigate to Patient
+                        </a>
+                      </>
+                    )}
+                  </p>
+                </div>
 
               <div className="dossier-item">
                 <div className="item-title"><FiHome size={14} /> Destination Hospital</div>

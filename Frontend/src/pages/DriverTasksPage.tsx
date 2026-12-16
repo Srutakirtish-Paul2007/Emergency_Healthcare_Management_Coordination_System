@@ -26,6 +26,14 @@ import { api, getApiError } from '../api/client'
 import { getAuthToken } from '../context/authStorage'
 import { useAuth } from '../hooks/useAuth'
 import { useSocket } from '../hooks/useSocket'
+import {
+  buildGoogleMapsDirectionsUrl,
+  createPinIcon,
+  createVehicleDirectionIcon,
+  fetchRoadRoute,
+  startRealGpsWatcher,
+  type RoadRouteResult,
+} from '../utils/navigation'
 
 type DriverProfile = {
   id: number
@@ -63,8 +71,16 @@ type DispatchOffer = {
   symptoms?: string | null
   pickup_address?: string
   pickupAddress?: string
+  pickup_lat?: number | string | null
+  pickupLat?: number | null
+  pickup_lng?: number | string | null
+  pickupLng?: number | null
   hospital_name?: string
   hospitalName?: string
+  hospital_lat?: number | string | null
+  hospitalLat?: number | null
+  hospital_lng?: number | string | null
+  hospitalLng?: number | null
   bed_type?: string
   bedType?: string
   distance_km?: number | string | null
@@ -94,15 +110,6 @@ type DriverTrip = {
   status: string
 }
 
-function createDriverPin(color: string, label: string) {
-  return L.divIcon({
-    className: 'carebridge-map-pin',
-    html: `<div style="background:${color};color:#fff;font-weight:800;font-size:12px;padding:5px 10px;border-radius:999px;border:2px solid #fff;box-shadow:0 4px 14px rgba(0,0,0,0.28);white-space:nowrap;">${label}</div>`,
-    iconSize: [110, 30],
-    iconAnchor: [55, 15],
-  })
-}
-
 export function DriverTasksPage() {
   const { user } = useAuth()
   const { socket, isConnected } = useSocket()
@@ -113,6 +120,11 @@ export function DriverTasksPage() {
   const [activeTrips, setActiveTrips] = useState<DriverTrip[]>([])
   const [pastTrips, setPastTrips] = useState<DriverTrip[]>([])
   const [driverCoords, setDriverCoords] = useState<{ lat: number; lng: number }>({ lat: 23.5204, lng: 87.3119 })
+  const [driverHeading, setDriverHeading] = useState<number>(0)
+  const [driverSpeedKmh, setDriverSpeedKmh] = useState<number>(0)
+  const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null)
+  const [followVehicle, setFollowVehicle] = useState<boolean>(true)
+  const [routeInfo, setRouteInfo] = useState<RoadRouteResult | null>(null)
   const [nowMs, setNowMs] = useState(() => Date.now())
 
   const [isLoading, setIsLoading] = useState(true)
@@ -124,8 +136,33 @@ export function DriverTasksPage() {
   const mapContainerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<L.Map | null>(null)
   const selfMarkerRef = useRef<L.Marker | null>(null)
+  const pickupMarkerRef = useRef<L.Marker | null>(null)
+  const hospitalMarkerRef = useRef<L.Marker | null>(null)
+  const routePolylineRef = useRef<L.Polyline | null>(null)
+  const fittedTargetKeyRef = useRef<string>('')
+  const followVehicleRef = useRef<boolean>(true)
+  const driverCoordsRef = useRef<{ lat: number; lng: number; speedKmh: number; heading: number }>({
+    lat: 23.5204,
+    lng: 87.3119,
+    speedKmh: 0,
+    heading: 0,
+  })
+  const stopGpsWatchRef = useRef<(() => void) | null>(null)
   const gpsIntervalRef = useRef<number | null>(null)
   const heartbeatIntervalRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    followVehicleRef.current = followVehicle
+  }, [followVehicle])
+
+  useEffect(() => {
+    driverCoordsRef.current = {
+      lat: driverCoords.lat,
+      lng: driverCoords.lng,
+      speedKmh: driverSpeedKmh,
+      heading: driverHeading,
+    }
+  }, [driverCoords.lat, driverCoords.lng, driverSpeedKmh, driverHeading])
 
   const showToast = useCallback((msg: string) => {
     setNotification(msg)
@@ -220,7 +257,7 @@ export function DriverTasksPage() {
     }
   }, [socket, user?.id, showToast])
 
-  // Heartbeat ping every 20s while ONLINE
+  // Heartbeat ping every 20s while ONLINE (uses ref so interval doesn't reset on every coordinate change)
   useEffect(() => {
     if (!availability?.is_online || profile?.verification_status !== 'VERIFIED') {
       if (heartbeatIntervalRef.current) {
@@ -233,9 +270,8 @@ export function DriverTasksPage() {
     const sendHeartbeat = async () => {
       const token = getAuthToken()
       const headers = token ? { Authorization: `Bearer ${token}` } : {}
-      await api
-        .post('/api/drv_dispatch/heartbeat', { lat: driverCoords.lat, lng: driverCoords.lng }, { headers })
-        .catch(() => {})
+      const { lat, lng } = driverCoordsRef.current
+      await api.post('/api/drv_dispatch/heartbeat', { lat, lng }, { headers }).catch(() => {})
     }
 
     heartbeatIntervalRef.current = window.setInterval(() => {
@@ -248,27 +284,190 @@ export function DriverTasksPage() {
         heartbeatIntervalRef.current = null
       }
     }
-  }, [availability?.is_online, profile?.verification_status, driverCoords.lat, driverCoords.lng])
+  }, [availability?.is_online, profile?.verification_status])
 
-  // Driver self-position Leaflet map
+  const currentTrip = activeTrips[0] || null
+  const activeOffer = !currentTrip ? offers[0] || null : null
+
+  const pickupLatRaw = currentTrip ? currentTrip.pickup_lat : activeOffer?.pickupLat ?? activeOffer?.pickup_lat
+  const pickupLngRaw = currentTrip ? currentTrip.pickup_lng : activeOffer?.pickupLng ?? activeOffer?.pickup_lng
+  const pickupLat = pickupLatRaw != null && Number.isFinite(Number(pickupLatRaw)) ? Number(pickupLatRaw) : null
+  const pickupLng = pickupLngRaw != null && Number.isFinite(Number(pickupLngRaw)) ? Number(pickupLngRaw) : null
+  const pickupLabel = currentTrip
+    ? `Patient: ${currentTrip.patient_name}`
+    : activeOffer
+    ? `Pickup: ${activeOffer.patientName || activeOffer.patient_name || 'Patient'}`
+    : 'Patient Pickup'
+
+  const hospLatRaw = currentTrip ? currentTrip.hospital_lat : activeOffer?.hospitalLat ?? activeOffer?.hospital_lat
+  const hospLngRaw = currentTrip ? currentTrip.hospital_lng : activeOffer?.hospitalLng ?? activeOffer?.hospital_lng
+  const hospitalLat = hospLatRaw != null && Number.isFinite(Number(hospLatRaw)) ? Number(hospLatRaw) : null
+  const hospitalLng = hospLngRaw != null && Number.isFinite(Number(hospLngRaw)) ? Number(hospLngRaw) : null
+  const hospitalLabel = currentTrip
+    ? currentTrip.hospital_name || 'Hospital'
+    : activeOffer?.hospitalName || activeOffer?.hospital_name || 'Hospital'
+
+  const isHospitalLeg =
+    currentTrip != null && ['ARRIVED_PICKUP', 'EN_ROUTE_HOSPITAL', 'ARRIVED_HOSPITAL'].includes(currentTrip.status)
+  const navDestLat = isHospitalLeg ? hospitalLat ?? pickupLat : pickupLat ?? hospitalLat
+  const navDestLng = isHospitalLeg ? hospitalLng ?? pickupLng : pickupLng ?? hospitalLng
+
+  // Passive real GPS watch while ONLINE (when trip GPS isn't already running its own watcher)
+  useEffect(() => {
+    if (!availability?.is_online || isSharingGps) return
+    const stopPassive = startRealGpsWatcher(
+      driverCoordsRef.current,
+      (sample) => {
+        setDriverCoords({ lat: sample.lat, lng: sample.lng })
+        setDriverHeading(sample.heading)
+        setDriverSpeedKmh(sample.speedKmh)
+        setGpsAccuracy(sample.accuracyMeters)
+      },
+      () => {}
+    )
+    return () => stopPassive()
+  }, [availability?.is_online, isSharingGps])
+
+  // Initialize Leaflet map once and keep markers + follow-vehicle camera smooth (never resets user zoom)
   useEffect(() => {
     if (!mapContainerRef.current) return
     if (!mapRef.current) {
-      const map = L.map(mapContainerRef.current).setView([driverCoords.lat, driverCoords.lng], 14)
+      const map = L.map(mapContainerRef.current).setView([driverCoordsRef.current.lat, driverCoordsRef.current.lng], 15)
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '&copy; OpenStreetMap contributors',
       }).addTo(map)
-      selfMarkerRef.current = L.marker([driverCoords.lat, driverCoords.lng], {
-        icon: createDriverPin('#087f82', profile?.vehicle_reg_number || 'My Ambulance'),
+
+      map.on('dragstart', () => {
+        setFollowVehicle(false)
+      })
+
+      selfMarkerRef.current = L.marker([driverCoordsRef.current.lat, driverCoordsRef.current.lng], {
+        icon: createVehicleDirectionIcon(profile?.vehicle_reg_number || 'Ambulance', driverHeading, '#dc2626'),
+        zIndexOffset: 1000,
       }).addTo(map)
       mapRef.current = map
-    } else if (selfMarkerRef.current) {
-      selfMarkerRef.current.setLatLng([driverCoords.lat, driverCoords.lng])
     }
-  }, [driverCoords.lat, driverCoords.lng, profile?.vehicle_reg_number])
+
+    const map = mapRef.current
+    if (selfMarkerRef.current) {
+      selfMarkerRef.current.setLatLng([driverCoords.lat, driverCoords.lng])
+      selfMarkerRef.current.setIcon(
+        createVehicleDirectionIcon(profile?.vehicle_reg_number || 'Ambulance', driverHeading, '#dc2626')
+      )
+    }
+
+    if (followVehicleRef.current) {
+      map.panTo([driverCoords.lat, driverCoords.lng], { animate: true })
+    }
+  }, [driverCoords.lat, driverCoords.lng, driverHeading, profile?.vehicle_reg_number])
+
+  // Render booking person's Pickup marker, Hospital marker, and fit bounds ONCE per new trip/offer
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map) return
+
+    if (pickupLat != null && pickupLng != null) {
+      const addr = currentTrip?.pickup_address || activeOffer?.pickupAddress || activeOffer?.pickup_address || ''
+      if (!pickupMarkerRef.current) {
+        pickupMarkerRef.current = L.marker([pickupLat, pickupLng], {
+          icon: createPinIcon('#d97706', pickupLabel),
+          zIndexOffset: 600,
+        }).addTo(map)
+      } else {
+        pickupMarkerRef.current.setLatLng([pickupLat, pickupLng])
+        pickupMarkerRef.current.setIcon(createPinIcon('#d97706', pickupLabel))
+      }
+      pickupMarkerRef.current.bindPopup(`<strong>Pickup Location</strong><br/>${addr}`)
+    } else if (pickupMarkerRef.current) {
+      pickupMarkerRef.current.remove()
+      pickupMarkerRef.current = null
+    }
+
+    if (hospitalLat != null && hospitalLng != null) {
+      if (!hospitalMarkerRef.current) {
+        hospitalMarkerRef.current = L.marker([hospitalLat, hospitalLng], {
+          icon: createPinIcon('#087f82', hospitalLabel),
+          zIndexOffset: 500,
+        }).addTo(map)
+      } else {
+        hospitalMarkerRef.current.setLatLng([hospitalLat, hospitalLng])
+        hospitalMarkerRef.current.setIcon(createPinIcon('#087f82', hospitalLabel))
+      }
+      hospitalMarkerRef.current.bindPopup(`<strong>${hospitalLabel}</strong>`)
+    } else if (hospitalMarkerRef.current) {
+      hospitalMarkerRef.current.remove()
+      hospitalMarkerRef.current = null
+    }
+
+    const targetKey = currentTrip
+      ? `trip:${currentTrip.id}:${isHospitalLeg ? 'hosp' : 'pickup'}`
+      : activeOffer
+      ? `offer:${activeOffer.offerId || activeOffer.id}`
+      : 'idle'
+
+    if (fittedTargetKeyRef.current !== targetKey && (pickupLat != null || hospitalLat != null)) {
+      const pts: [number, number][] = [[driverCoordsRef.current.lat, driverCoordsRef.current.lng]]
+      if (pickupLat != null && pickupLng != null) pts.push([pickupLat, pickupLng])
+      if (hospitalLat != null && hospitalLng != null) pts.push([hospitalLat, hospitalLng])
+      if (pts.length >= 2) {
+        map.fitBounds(L.latLngBounds(pts).pad(0.25), { maxZoom: 16 })
+      }
+      fittedTargetKeyRef.current = targetKey
+    }
+  }, [currentTrip, activeOffer, pickupLat, pickupLng, pickupLabel, hospitalLat, hospitalLng, hospitalLabel, isHospitalLeg])
+
+  const routeOriginLat = Math.round(driverCoords.lat * 2000) / 2000
+  const routeOriginLng = Math.round(driverCoords.lng * 2000) / 2000
+
+  // Fetch road-following OSRM route directions for active leg
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || navDestLat == null || navDestLng == null) {
+      if (routePolylineRef.current) {
+        routePolylineRef.current.remove()
+        routePolylineRef.current = null
+      }
+      setRouteInfo(null)
+      return
+    }
+
+    const controller = new AbortController()
+    const timer = window.setTimeout(async () => {
+      const route = await fetchRoadRoute(
+        [
+          { lat: routeOriginLat, lng: routeOriginLng },
+          { lat: navDestLat, lng: navDestLng },
+        ],
+        controller.signal
+      )
+      if (controller.signal.aborted || !mapRef.current) return
+      setRouteInfo(route)
+
+      if (!routePolylineRef.current) {
+        routePolylineRef.current = L.polyline(route.coordinates, {
+          color: '#0f766e',
+          weight: 5,
+          opacity: 0.9,
+          dashArray: route.isFallback ? '6 6' : undefined,
+        }).addTo(mapRef.current)
+      } else {
+        routePolylineRef.current.setLatLngs(route.coordinates)
+        routePolylineRef.current.setStyle({ dashArray: route.isFallback ? '6 6' : undefined })
+      }
+    }, 350)
+
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [navDestLat, navDestLng, routeOriginLat, routeOriginLng])
 
   useEffect(() => {
     return () => {
+      if (stopGpsWatchRef.current) {
+        stopGpsWatchRef.current()
+        stopGpsWatchRef.current = null
+      }
       if (gpsIntervalRef.current) window.clearInterval(gpsIntervalRef.current)
       if (mapRef.current) {
         mapRef.current.remove()
@@ -352,11 +551,27 @@ export function DriverTasksPage() {
     }
   }
 
-  const currentTrip = activeTrips[0] || null
+  const handleFitFullRoute = () => {
+    const map = mapRef.current
+    if (!map) return
+    const pts: [number, number][] = [[driverCoords.lat, driverCoords.lng]]
+    if (pickupLat != null && pickupLng != null) pts.push([pickupLat, pickupLng])
+    if (hospitalLat != null && hospitalLng != null) pts.push([hospitalLat, hospitalLng])
+    setFollowVehicle(false)
+    if (pts.length >= 2) {
+      map.fitBounds(L.latLngBounds(pts).pad(0.25), { maxZoom: 16 })
+    } else {
+      map.setView([driverCoords.lat, driverCoords.lng], 16, { animate: true })
+    }
+  }
 
   const handleToggleTripGps = async () => {
     if (!currentTrip) return
     if (isSharingGps) {
+      if (stopGpsWatchRef.current) {
+        stopGpsWatchRef.current()
+        stopGpsWatchRef.current = null
+      }
       if (gpsIntervalRef.current) {
         window.clearInterval(gpsIntervalRef.current)
         gpsIntervalRef.current = null
@@ -380,38 +595,39 @@ export function DriverTasksPage() {
         { headers }
       )
       setIsSharingGps(true)
-      showToast('Live GPS started & posting every 4s')
+      setFollowVehicle(true)
+      showToast('Live device GPS active')
       await loadDriverHome()
 
-      let step = 0
-      const startLat = driverCoords.lat
-      const startLng = driverCoords.lng
-      const targetLat =
-        currentTrip.status === 'EN_ROUTE_HOSPITAL'
-          ? Number(currentTrip.hospital_lat ?? 23.5204)
-          : Number(currentTrip.pickup_lat ?? 23.525)
-      const targetLng =
-        currentTrip.status === 'EN_ROUTE_HOSPITAL'
-          ? Number(currentTrip.hospital_lng ?? 87.3119)
-          : Number(currentTrip.pickup_lng ?? 87.318)
-
-      const tick = async () => {
-        step = (step + 1) % 12
-        const f = step / 11
-        const lat = Number((startLat + (targetLat - startLat) * f).toFixed(6))
-        const lng = Number((startLng + (targetLng - startLng) * f).toFixed(6))
-        setDriverCoords({ lat, lng })
+      const postLocation = async (lat: number, lng: number, speed: number, heading: number) => {
         await api
           .post(
             '/api/amb_gps/location',
-            { ambulanceId: data.ambulanceId, bookingId: currentTrip.id, lat, lng, speed: 42, heading: 80 },
+            { ambulanceId: data.ambulanceId, bookingId: currentTrip.id, lat, lng, speed, heading },
             { headers }
           )
           .catch(() => {})
       }
 
-      void tick()
-      gpsIntervalRef.current = window.setInterval(() => void tick(), data.gpsIntervalMs || 4000)
+      if (stopGpsWatchRef.current) stopGpsWatchRef.current()
+      stopGpsWatchRef.current = startRealGpsWatcher(
+        driverCoordsRef.current,
+        (sample) => {
+          setDriverCoords({ lat: sample.lat, lng: sample.lng })
+          setDriverHeading(sample.heading)
+          setDriverSpeedKmh(sample.speedKmh)
+          setGpsAccuracy(sample.accuracyMeters)
+          void postLocation(sample.lat, sample.lng, sample.speedKmh, sample.heading)
+        },
+        (msg) => setError(msg)
+      )
+
+      const curr = driverCoordsRef.current
+      void postLocation(curr.lat, curr.lng, curr.speedKmh, curr.heading)
+      gpsIntervalRef.current = window.setInterval(() => {
+        const latest = driverCoordsRef.current
+        void postLocation(latest.lat, latest.lng, latest.speedKmh, latest.heading)
+      }, data.gpsIntervalMs || 4000)
     } catch (err) {
       setError(getApiError(err))
     } finally {
@@ -586,12 +802,65 @@ export function DriverTasksPage() {
       {/* Main Split: Live Self Map + Active Trip / Offers */}
       <div className="doctor-layout-grid">
         <section className="clinical-dossier-panel" style={{ padding: 16 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-            <strong>Live Driver Position Map</strong>
-            <small style={{ fontFamily: 'monospace', color: 'var(--muted)' }}>
-              {driverCoords.lat.toFixed(5)}, {driverCoords.lng.toFixed(5)}
-            </small>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+            <div>
+              <strong>Live Navigation & Position Map</strong>
+              <small style={{ display: 'block', fontFamily: 'monospace', color: 'var(--muted)' }}>
+                {driverCoords.lat.toFixed(5)}, {driverCoords.lng.toFixed(5)}
+                {driverSpeedKmh > 0 ? ` · ${driverSpeedKmh} km/h` : ''}
+                {gpsAccuracy != null ? ` · ±${gpsAccuracy}m` : ''}
+              </small>
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className={`button button-small ${followVehicle ? '' : 'button-secondary'}`}
+                onClick={() => {
+                  setFollowVehicle((prev) => {
+                    const next = !prev
+                    if (next && mapRef.current) {
+                      mapRef.current.panTo([driverCoords.lat, driverCoords.lng], { animate: true })
+                    }
+                    return next
+                  })
+                }}
+              >
+                <FiNavigation size={13} /> {followVehicle ? 'Following Vehicle' : 'Follow Vehicle'}
+              </button>
+              <button type="button" className="button button-small button-secondary" onClick={handleFitFullRoute}>
+                Fit Route
+              </button>
+              {navDestLat != null && navDestLng != null && (
+                <a
+                  className="button button-small button-secondary"
+                  href={buildGoogleMapsDirectionsUrl(navDestLat, navDestLng, driverCoords)}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Open Maps
+                </a>
+              )}
+            </div>
           </div>
+
+          {routeInfo && (
+            <div
+              className="form-alert success"
+              style={{ marginBottom: 10, padding: '8px 12px', fontSize: 13, justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
+            >
+              <span>
+                <FiCompass size={14} style={{ marginRight: 6 }} />
+                <strong>{isHospitalLeg ? 'To Hospital:' : 'To Patient Pickup:'}</strong>{' '}
+                {routeInfo.nextInstruction || 'Follow highlighted road route'}
+              </span>
+              {routeInfo.distanceKm != null && (
+                <strong>
+                  {routeInfo.distanceKm} km · ~{routeInfo.durationMin} min
+                </strong>
+              )}
+            </div>
+          )}
+
           <div
             ref={mapContainerRef}
             style={{ width: '100%', height: 370, borderRadius: 14, border: '1px solid var(--line)' }}
@@ -625,10 +894,31 @@ export function DriverTasksPage() {
                   <div className="item-title"><FiMapPin size={14} /> Pickup</div>
                   <p>
                     {currentTrip.pickup_address}
+                    {pickupLat != null && pickupLng != null && (
+                      <>
+                        <br />
+                        <small style={{ fontFamily: 'monospace', color: 'var(--muted)' }}>
+                          GPS: {pickupLat.toFixed(5)}, {pickupLng.toFixed(5)}
+                        </small>
+                      </>
+                    )}
                     <br />
                     <a href={`tel:${currentTrip.contact_phone}`} className="phone-link">
                       <FiPhoneCall size={13} /> {currentTrip.contact_phone}
                     </a>
+                    {pickupLat != null && pickupLng != null && (
+                      <>
+                        {' · '}
+                        <a
+                          href={buildGoogleMapsDirectionsUrl(pickupLat, pickupLng, driverCoords)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="phone-link"
+                        >
+                          <FiNavigation size={13} /> Navigate to Patient
+                        </a>
+                      </>
+                    )}
                   </p>
                 </div>
 

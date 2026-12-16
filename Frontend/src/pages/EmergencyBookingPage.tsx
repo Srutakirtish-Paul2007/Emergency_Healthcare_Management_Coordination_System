@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
+import L from 'leaflet'
+import 'leaflet/dist/leaflet.css'
 import {
   FiAlertCircle,
   FiArrowLeft,
@@ -19,6 +21,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { api, getApiError } from '../api/client'
 import { getAuthToken } from '../context/authStorage'
 import { useAuth } from '../hooks/useAuth'
+import { createPinIcon } from '../utils/navigation'
 
 type BedPool = {
   id: number
@@ -80,7 +83,11 @@ export function EmergencyBookingPage() {
     lat: 23.5204,
     lng: 87.3119,
   })
+  const [hasGpsFix, setHasGpsFix] = useState(false)
   const [locating, setLocating] = useState(false)
+  const pickupMapContainerRef = useRef<HTMLDivElement | null>(null)
+  const pickupMapRef = useRef<L.Map | null>(null)
+  const pickupMarkerRef = useRef<L.Marker | null>(null)
 
   // Pre-admission emergency form fields
   const [patientName, setPatientName] = useState(user?.name || '')
@@ -141,30 +148,82 @@ export function EmergencyBookingPage() {
     return () => window.clearTimeout(id)
   }, [fetchHospitalsAndBookings])
 
-  const handleDetectLocation = () => {
+  const handleDetectLocation = useCallback((silent = false) => {
     if (!('geolocation' in navigator)) {
-      setError('Geolocation is not supported in this browser.')
+      if (!silent) setError('Geolocation is not supported in this browser.')
       return
     }
     setLocating(true)
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        setUserCoords({
-          lat: Number(pos.coords.latitude.toFixed(6)),
-          lng: Number(pos.coords.longitude.toFixed(6)),
-        })
-        if (!pickupAddress) {
-          setPickupAddress(`GPS Location (${pos.coords.latitude.toFixed(4)}, ${pos.coords.longitude.toFixed(4)})`)
-        }
+        const nextLat = Number(pos.coords.latitude.toFixed(6))
+        const nextLng = Number(pos.coords.longitude.toFixed(6))
+        setUserCoords({ lat: nextLat, lng: nextLng })
+        setHasGpsFix(true)
+        setPickupAddress((prev) =>
+          prev.trim() ? prev : `GPS Location (${nextLat.toFixed(4)}, ${nextLng.toFixed(4)})`
+        )
         setLocating(false)
       },
       () => {
         setLocating(false)
-        setError('Unable to access GPS coordinates. Using default city coordinates.')
+        if (!silent) {
+          setError('Unable to access GPS coordinates. Drag the pickup pin on the map or enter coordinates manually.')
+        }
       },
-      { enableHighAccuracy: true, timeout: 8000 }
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }
     )
-  }
+  }, [])
+
+  // Auto-detect booking person's GPS location on page open so driver gets real pickup coordinates
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      handleDetectLocation(true)
+    }, 0)
+    return () => window.clearTimeout(id)
+  }, [handleDetectLocation])
+
+  // Interactive mini-map so the booking person can verify or adjust exact pickup pin
+  useEffect(() => {
+    if (!pickupMapContainerRef.current) return
+    if (!pickupMapRef.current) {
+      const map = L.map(pickupMapContainerRef.current).setView([userCoords.lat, userCoords.lng], 15)
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap contributors',
+      }).addTo(map)
+
+      const marker = L.marker([userCoords.lat, userCoords.lng], {
+        icon: createPinIcon('#d97706', 'Pickup Pin (Drag)'),
+        draggable: true,
+      }).addTo(map)
+
+      marker.on('dragend', () => {
+        const pos = marker.getLatLng()
+        setUserCoords({ lat: Number(pos.lat.toFixed(6)), lng: Number(pos.lng.toFixed(6)) })
+        setHasGpsFix(true)
+      })
+
+      map.on('click', (ev: L.LeafletMouseEvent) => {
+        setUserCoords({ lat: Number(ev.latlng.lat.toFixed(6)), lng: Number(ev.latlng.lng.toFixed(6)) })
+        setHasGpsFix(true)
+      })
+
+      pickupMarkerRef.current = marker
+      pickupMapRef.current = map
+    } else {
+      pickupMarkerRef.current?.setLatLng([userCoords.lat, userCoords.lng])
+      pickupMapRef.current.panTo([userCoords.lat, userCoords.lng], { animate: true })
+    }
+  }, [userCoords.lat, userCoords.lng])
+
+  useEffect(() => {
+    return () => {
+      if (pickupMapRef.current) {
+        pickupMapRef.current.remove()
+        pickupMapRef.current = null
+      }
+    }
+  }, [])
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -229,7 +288,7 @@ export function EmergencyBookingPage() {
           <button
             type="button"
             className="button button-small button-secondary"
-            onClick={handleDetectLocation}
+            onClick={() => handleDetectLocation(false)}
             disabled={locating}
           >
             <FiCompass size={15} /> {locating ? 'Locating...' : 'Use My GPS Location'}
@@ -518,6 +577,26 @@ export function EmergencyBookingPage() {
                   onChange={(e) => setUserCoords((c) => ({ ...c, lng: Number(e.target.value) }))}
                 />
               </div>
+            </div>
+
+            <div className="field">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                <label style={{ margin: 0 }}>
+                  Confirm Exact Pickup Location ({hasGpsFix ? 'GPS Detected' : 'Click map or drag pin'})
+                </label>
+                <button
+                  type="button"
+                  className="button button-small button-secondary"
+                  onClick={() => handleDetectLocation(false)}
+                  disabled={locating}
+                >
+                  <FiCompass size={13} /> {locating ? 'Locating...' : 'Detect GPS'}
+                </button>
+              </div>
+              <div
+                ref={pickupMapContainerRef}
+                style={{ width: '100%', height: 210, borderRadius: 12, border: '1px solid var(--line)' }}
+              />
             </div>
 
             <div className="field">

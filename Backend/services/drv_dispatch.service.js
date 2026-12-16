@@ -421,7 +421,9 @@ async function dispatchBooking(bookingId) {
       'emergency_bookings.*',
       'hospitals.hospital_name',
       'hospitals.address as hospital_address',
-      'hospitals.phone_no as hospital_phone'
+      'hospitals.phone_no as hospital_phone',
+      'hospitals.latitude as hospital_latitude',
+      'hospitals.longitude as hospital_longitude'
     )
     .first();
 
@@ -511,6 +513,8 @@ async function dispatchBooking(bookingId) {
         pickupLng,
         hospitalId: booking.hospital_id,
         hospitalName: booking.hospital_name,
+        hospitalLat: booking.hospital_latitude != null ? Number(booking.hospital_latitude) : null,
+        hospitalLng: booking.hospital_longitude != null ? Number(booking.hospital_longitude) : null,
         bedType: booking.bed_type,
         distanceKm: cand.distanceKm,
         expiresAt: offer.expires_at,
@@ -564,7 +568,9 @@ async function getPendingOffersForDriver(userId) {
       'emergency_bookings.hospital_id',
       'hospitals.hospital_name',
       'hospitals.address as hospital_address',
-      'hospitals.phone_no as hospital_phone'
+      'hospitals.phone_no as hospital_phone',
+      'hospitals.latitude as hospital_lat',
+      'hospitals.longitude as hospital_lng'
     )
     .orderBy('dispatch_offers.id', 'desc');
 }
