@@ -92,6 +92,7 @@ export function DriverTripDetailPage() {
   const driverPosRef = useRef<{ lat: number; lng: number; speedKmh: number; heading: number } | null>(null)
   const stopWatchRef = useRef<(() => void) | null>(null)
   const gpsTimerRef = useRef<number | null>(null)
+  const autoStartedRef = useRef<boolean>(false)
 
   useEffect(() => {
     followVehicleRef.current = followVehicle
@@ -212,7 +213,7 @@ export function DriverTripDetailPage() {
       } catch {
         // Ignore transient background poll errors
       }
-    }, 5000)
+    }, 2000)
 
     return () => window.clearInterval(timer)
   }, [bookingId, tripStatus])
@@ -284,6 +285,7 @@ export function DriverTripDetailPage() {
 
   const routeOriginLat = Math.round((driverPos?.lat ?? hLat ?? 0) * 10000) / 10000
   const routeOriginLng = Math.round((driverPos?.lng ?? hLng ?? 0) * 10000) / 10000
+  const routeHeading = driverSpeedKmh > 3 ? Math.round(driverHeading / 15) * 15 : null
 
   // Real OSRM road route for active leg
   useEffect(() => {
@@ -296,7 +298,8 @@ export function DriverTripDetailPage() {
           { lat: routeOriginLat, lng: routeOriginLng },
           { lat: navDestLat, lng: navDestLng },
         ],
-        controller.signal
+        controller.signal,
+        routeHeading
       )
       if (controller.signal.aborted || !mapRef.current) return
       setRouteInfo(route)
@@ -316,7 +319,7 @@ export function DriverTripDetailPage() {
       controller.abort()
       window.clearTimeout(timer)
     }
-  }, [trip, navDestLat, navDestLng, routeOriginLat, routeOriginLng])
+  }, [trip, navDestLat, navDestLng, routeOriginLat, routeOriginLng, routeHeading])
 
   useEffect(() => {
     return () => {
@@ -340,6 +343,88 @@ export function DriverTripDetailPage() {
     mapRef.current.fitBounds(L.latLngBounds([[pLat, pLng], [hLat, hLng], [dLat, dLng]]).pad(0.25), { maxZoom: 16 })
   }
 
+  const startLiveGpsBroadcast = useCallback(
+    async (silent = false) => {
+      if (!bookingId || !trip) return
+      if (!silent) {
+        setError('')
+        setIsUpdating(true)
+      }
+      try {
+        const token = getAuthToken()
+        const headers = token ? { Authorization: `Bearer ${token}` } : {}
+        const { data } = await api.post<{ ambulanceId: number }>(
+          `/api/drv_dispatch/trips/${bookingId}/start-gps`,
+          {},
+          { headers }
+        )
+        setIsGpsRunning(true)
+        setFollowVehicle(true)
+        if (!silent) {
+          setNotice('Live device GPS broadcasting active (2s sync)')
+        }
+
+        let lastPostMs = 0
+        const postLocation = async (lat: number, lng: number, speed: number, heading: number, force = false) => {
+          const now = Date.now()
+          if (!force && now - lastPostMs < 1500) return
+          lastPostMs = now
+          await api
+            .post(
+              '/api/amb_gps/location',
+              { ambulanceId: data.ambulanceId, bookingId: Number(bookingId), lat, lng, speed, heading },
+              { headers }
+            )
+            .catch(() => {})
+        }
+
+        if (stopWatchRef.current) stopWatchRef.current()
+        if (gpsTimerRef.current) window.clearInterval(gpsTimerRef.current)
+
+        stopWatchRef.current = startRealGpsWatcher(
+          driverPosRef.current,
+          (sample) => {
+            setDriverPos({ lat: sample.lat, lng: sample.lng })
+            setDriverHeading(sample.heading)
+            setDriverSpeedKmh(sample.speedKmh)
+            void postLocation(sample.lat, sample.lng, sample.speedKmh, sample.heading)
+          },
+          (msg) => {
+            if (!silent) setError(msg)
+          },
+          2000
+        )
+
+        if (driverPosRef.current) {
+          const curr = driverPosRef.current
+          void postLocation(curr.lat, curr.lng, curr.speedKmh, curr.heading, true)
+        }
+
+        gpsTimerRef.current = window.setInterval(() => {
+          if (driverPosRef.current) {
+            const latest = driverPosRef.current
+            void postLocation(latest.lat, latest.lng, latest.speedKmh, latest.heading, true)
+          }
+        }, 2000)
+      } catch (err) {
+        if (!silent) setError(getApiError(err))
+      } finally {
+        if (!silent) setIsUpdating(false)
+      }
+    },
+    [bookingId, trip]
+  )
+
+  useEffect(() => {
+    if (!trip || isGpsRunning || autoStartedRef.current) return
+    if (['COMPLETED', 'CANCELLED', 'ADMITTED'].includes(trip.booking.status)) return
+    autoStartedRef.current = true
+    const id = window.setTimeout(() => {
+      void startLiveGpsBroadcast(true)
+    }, 0)
+    return () => window.clearTimeout(id)
+  }, [trip, isGpsRunning, startLiveGpsBroadcast])
+
   const startOrSimulateGps = async () => {
     if (!bookingId || !trip) return
     if (isGpsRunning) {
@@ -357,58 +442,7 @@ export function DriverTripDetailPage() {
       return
     }
 
-    setError('')
-    setIsUpdating(true)
-    try {
-      const token = getAuthToken()
-      const headers = token ? { Authorization: `Bearer ${token}` } : {}
-      const { data } = await api.post<{ ambulanceId: number; gpsIntervalMs: number }>(
-        `/api/drv_dispatch/trips/${bookingId}/start-gps`,
-        {},
-        { headers }
-      )
-      setIsGpsRunning(true)
-      setFollowVehicle(true)
-      setNotice('Live device GPS broadcasting active')
-      await loadTrip()
-
-      const postLocation = async (lat: number, lng: number, speed: number, heading: number) => {
-        await api
-          .post(
-            '/api/amb_gps/location',
-            { ambulanceId: data.ambulanceId, bookingId: Number(bookingId), lat, lng, speed, heading },
-            { headers }
-          )
-          .catch(() => {})
-      }
-
-      if (stopWatchRef.current) stopWatchRef.current()
-      stopWatchRef.current = startRealGpsWatcher(
-        driverPosRef.current,
-        (sample) => {
-          setDriverPos({ lat: sample.lat, lng: sample.lng })
-          setDriverHeading(sample.heading)
-          setDriverSpeedKmh(sample.speedKmh)
-          void postLocation(sample.lat, sample.lng, sample.speedKmh, sample.heading)
-        },
-        (msg) => setError(msg)
-      )
-
-      if (driverPosRef.current) {
-        const curr = driverPosRef.current
-        void postLocation(curr.lat, curr.lng, curr.speedKmh, curr.heading)
-      }
-      gpsTimerRef.current = window.setInterval(() => {
-        if (driverPosRef.current) {
-          const latest = driverPosRef.current
-          void postLocation(latest.lat, latest.lng, latest.speedKmh, latest.heading)
-        }
-      }, data.gpsIntervalMs || 4000)
-    } catch (err) {
-      setError(getApiError(err))
-    } finally {
-      setIsUpdating(false)
-    }
+    await startLiveGpsBroadcast(false)
   }
 
   const runMilestone = async (path: string, body: Record<string, unknown> = {}) => {

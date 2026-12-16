@@ -1,3 +1,4 @@
+import axios from 'axios'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
@@ -110,6 +111,15 @@ type DriverTrip = {
   status: string
 }
 
+type AcceptedDriverSummary = {
+  userId?: number | null
+  name: string
+  phone?: string | null
+  vehicleNumber?: string | null
+  vehicleType?: string | null
+  photoUrl?: string | null
+}
+
 export function DriverTasksPage() {
   const { user } = useAuth()
   const { socket, isConnected } = useSocket()
@@ -133,6 +143,10 @@ export function DriverTasksPage() {
   const [isSharingGps, setIsSharingGps] = useState(false)
   const [error, setError] = useState('')
   const [notification, setNotification] = useState('')
+  const [takenByWinner, setTakenByWinner] = useState<{
+    bookingId?: number
+    driver: AcceptedDriverSummary
+  } | null>(null)
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<L.Map | null>(null)
@@ -151,6 +165,7 @@ export function DriverTasksPage() {
   const stopGpsWatchRef = useRef<(() => void) | null>(null)
   const gpsIntervalRef = useRef<number | null>(null)
   const heartbeatIntervalRef = useRef<number | null>(null)
+  const autoStartedTripIdRef = useRef<number | null>(null)
 
   useEffect(() => {
     followVehicleRef.current = followVehicle
@@ -236,6 +251,7 @@ export function DriverTasksPage() {
     }
 
     const onTaken = (payload: { offerId?: number; bookingId?: number; message?: string }) => {
+      // Silently remove offer so drivers who did not accept see it disappear and stay ready for the next call
       setOffers((prev) =>
         prev.filter((o) => {
           const oid = o.offerId || o.id
@@ -243,7 +259,6 @@ export function DriverTasksPage() {
           return oid !== payload.offerId && bid !== payload.bookingId
         })
       )
-      if (payload.message) showToast(payload.message)
     }
 
     const onPatientLocation = (payload: {
@@ -383,7 +398,7 @@ export function DriverTasksPage() {
         } catch {
           // Ignore background poll error
         }
-      }, 5000)
+      }, 2000)
     }
 
     return () => {
@@ -419,7 +434,7 @@ export function DriverTasksPage() {
   const navDestLat = isHospitalLeg ? hospitalLat ?? pickupLat : pickupLat ?? hospitalLat
   const navDestLng = isHospitalLeg ? hospitalLng ?? pickupLng : pickupLng ?? hospitalLng
 
-  // Passive real GPS watch while ONLINE (when trip GPS isn't already running its own watcher)
+  // Passive real GPS watch + 2s poll while ONLINE (when trip GPS isn't already running its own watcher)
   useEffect(() => {
     if (!availability?.is_online || isSharingGps) return
     const stopPassive = startRealGpsWatcher(
@@ -430,8 +445,10 @@ export function DriverTasksPage() {
         setDriverSpeedKmh(sample.speedKmh)
         setGpsAccuracy(sample.accuracyMeters)
       },
-      () => {}
+      () => {},
+      2000
     )
+
     return () => stopPassive()
   }, [availability?.is_online, isSharingGps])
 
@@ -525,6 +542,7 @@ export function DriverTasksPage() {
 
   const routeOriginLat = Math.round(driverCoords.lat * 10000) / 10000
   const routeOriginLng = Math.round(driverCoords.lng * 10000) / 10000
+  const routeHeading = driverSpeedKmh > 3 ? Math.round(driverHeading / 15) * 15 : null
 
   // Fetch road-following OSRM route directions for active leg
   useEffect(() => {
@@ -545,7 +563,8 @@ export function DriverTasksPage() {
           { lat: routeOriginLat, lng: routeOriginLng },
           { lat: navDestLat, lng: navDestLng },
         ],
-        controller.signal
+        controller.signal,
+        routeHeading
       )
       if (controller.signal.aborted || !mapRef.current) return
       setRouteInfo(route)
@@ -567,7 +586,7 @@ export function DriverTasksPage() {
       controller.abort()
       window.clearTimeout(timer)
     }
-  }, [navDestLat, navDestLng, routeOriginLat, routeOriginLng])
+  }, [navDestLat, navDestLng, routeOriginLat, routeOriginLng, routeHeading])
 
   useEffect(() => {
     return () => {
@@ -625,6 +644,7 @@ export function DriverTasksPage() {
     if (!offerId) return
     setIsActionLoading(true)
     setError('')
+    setTakenByWinner(null)
     try {
       const token = getAuthToken()
       const headers = token ? { Authorization: `Bearer ${token}` } : {}
@@ -633,7 +653,19 @@ export function DriverTasksPage() {
       showToast('Emergency accepted! Proceed to pickup.')
       await loadDriverHome()
     } catch (err) {
-      setError(getApiError(err))
+      if (
+        axios.isAxiosError<{ message?: string; details?: { acceptedBy?: AcceptedDriverSummary | null } }>(err) &&
+        err.response?.status === 409 &&
+        err.response.data?.details?.acceptedBy
+      ) {
+        setOffers((prev) => prev.filter((o) => (o.offerId || o.id) !== offerId))
+        setTakenByWinner({
+          bookingId: offer.bookingId || offer.booking_id,
+          driver: err.response.data.details.acceptedBy,
+        })
+      } else {
+        setError(getApiError(err))
+      }
       await loadDriverHome()
     } finally {
       setIsActionLoading(false)
@@ -672,6 +704,106 @@ export function DriverTasksPage() {
     }
   }
 
+  const startTripGpsBroadcast = useCallback(
+    async (tripId: number, silent = false) => {
+      if (!silent) {
+        setIsActionLoading(true)
+        setError('')
+      }
+      try {
+        const token = getAuthToken()
+        const headers = token ? { Authorization: `Bearer ${token}` } : {}
+        const { data } = await api.post<{ ambulanceId: number; gpsIntervalMs: number }>(
+          `/api/drv_dispatch/trips/${tripId}/start-gps`,
+          {},
+          { headers }
+        )
+        setIsSharingGps(true)
+        setFollowVehicle(true)
+        if (!silent) {
+          showToast('Live device GPS active (2s sync)')
+        }
+        await loadDriverHome()
+
+        let lastPostMs = 0
+        const postLocation = async (lat: number, lng: number, speed: number, heading: number, force = false) => {
+          const now = Date.now()
+          if (!force && now - lastPostMs < 1500) return
+          lastPostMs = now
+          await api
+            .post(
+              '/api/amb_gps/location',
+              { ambulanceId: data.ambulanceId, bookingId: tripId, lat, lng, speed, heading },
+              { headers }
+            )
+            .catch(() => {})
+        }
+
+        if (stopGpsWatchRef.current) stopGpsWatchRef.current()
+        if (gpsIntervalRef.current) window.clearInterval(gpsIntervalRef.current)
+
+        stopGpsWatchRef.current = startRealGpsWatcher(
+          driverCoordsRef.current,
+          (sample) => {
+            setDriverCoords({ lat: sample.lat, lng: sample.lng })
+            setDriverHeading(sample.heading)
+            setDriverSpeedKmh(sample.speedKmh)
+            setGpsAccuracy(sample.accuracyMeters)
+            void postLocation(sample.lat, sample.lng, sample.speedKmh, sample.heading)
+          },
+          (msg) => {
+            if (!silent) setError(msg)
+          },
+          2000
+        )
+
+        const curr = driverCoordsRef.current
+        void postLocation(curr.lat, curr.lng, curr.speedKmh, curr.heading, true)
+
+        gpsIntervalRef.current = window.setInterval(() => {
+          const latest = driverCoordsRef.current
+          void postLocation(latest.lat, latest.lng, latest.speedKmh, latest.heading, true)
+        }, 2000)
+      } catch (err) {
+        if (!silent) setError(getApiError(err))
+      } finally {
+        if (!silent) setIsActionLoading(false)
+      }
+    },
+    [loadDriverHome, showToast]
+  )
+
+  // Auto-start 2s live GPS broadcast as soon as driver has an active trip so patient sees ambulance move immediately
+  const currentTripId = currentTrip?.id || null
+  useEffect(() => {
+    if (!currentTripId || isSharingGps) return
+    if (autoStartedTripIdRef.current === currentTripId) return
+    autoStartedTripIdRef.current = currentTripId
+    const id = window.setTimeout(() => {
+      void startTripGpsBroadcast(currentTripId, true)
+    }, 0)
+    return () => window.clearTimeout(id)
+  }, [currentTripId, isSharingGps, startTripGpsBroadcast])
+
+  // Keep pending 20 km offers synced every 2s while ONLINE (new offers appear and taken offers vanish silently)
+  const isVerifiedOnlineIdle = Boolean(
+    availability?.is_online && profile?.verification_status === 'VERIFIED' && !currentTripId
+  )
+  useEffect(() => {
+    if (!isVerifiedOnlineIdle) return
+    const timer = window.setInterval(async () => {
+      try {
+        const token = getAuthToken()
+        const headers = token ? { Authorization: `Bearer ${token}` } : {}
+        const { data } = await api.get<{ offers: DispatchOffer[] }>('/api/drv_dispatch/offers', { headers })
+        setOffers(data.offers || [])
+      } catch {
+        // Ignore transient poll errors
+      }
+    }, 2000)
+    return () => window.clearInterval(timer)
+  }, [isVerifiedOnlineIdle])
+
   const handleToggleTripGps = async () => {
     if (!currentTrip) return
     if (isSharingGps) {
@@ -687,59 +819,11 @@ export function DriverTasksPage() {
       const token = getAuthToken()
       const headers = token ? { Authorization: `Bearer ${token}` } : {}
       await api.post(`/api/drv_dispatch/trips/${currentTrip.id}/stop-gps`, {}, { headers }).catch(() => {})
-      showToast('GPS sharing stopped')
+      showToast('GPS sharing paused')
       return
     }
 
-    setIsActionLoading(true)
-    setError('')
-    try {
-      const token = getAuthToken()
-      const headers = token ? { Authorization: `Bearer ${token}` } : {}
-      const { data } = await api.post<{ ambulanceId: number; gpsIntervalMs: number }>(
-        `/api/drv_dispatch/trips/${currentTrip.id}/start-gps`,
-        {},
-        { headers }
-      )
-      setIsSharingGps(true)
-      setFollowVehicle(true)
-      showToast('Live device GPS active')
-      await loadDriverHome()
-
-      const postLocation = async (lat: number, lng: number, speed: number, heading: number) => {
-        await api
-          .post(
-            '/api/amb_gps/location',
-            { ambulanceId: data.ambulanceId, bookingId: currentTrip.id, lat, lng, speed, heading },
-            { headers }
-          )
-          .catch(() => {})
-      }
-
-      if (stopGpsWatchRef.current) stopGpsWatchRef.current()
-      stopGpsWatchRef.current = startRealGpsWatcher(
-        driverCoordsRef.current,
-        (sample) => {
-          setDriverCoords({ lat: sample.lat, lng: sample.lng })
-          setDriverHeading(sample.heading)
-          setDriverSpeedKmh(sample.speedKmh)
-          setGpsAccuracy(sample.accuracyMeters)
-          void postLocation(sample.lat, sample.lng, sample.speedKmh, sample.heading)
-        },
-        (msg) => setError(msg)
-      )
-
-      const curr = driverCoordsRef.current
-      void postLocation(curr.lat, curr.lng, curr.speedKmh, curr.heading)
-      gpsIntervalRef.current = window.setInterval(() => {
-        const latest = driverCoordsRef.current
-        void postLocation(latest.lat, latest.lng, latest.speedKmh, latest.heading)
-      }, data.gpsIntervalMs || 4000)
-    } catch (err) {
-      setError(getApiError(err))
-    } finally {
-      setIsActionLoading(false)
-    }
+    await startTripGpsBroadcast(currentTrip.id, false)
   }
 
   const runTripAction = async (path: string, body: Record<string, unknown> = {}) => {
@@ -804,6 +888,41 @@ export function DriverTasksPage() {
         <div className="form-alert success" role="status" style={{ marginBottom: 18 }}>
           <FiCheck size={17} /> {notification}
         </div>
+      )}
+
+      {takenByWinner && (
+        <section
+          className="clinical-dossier-panel"
+          role="status"
+          style={{
+            marginBottom: 18,
+            padding: 16,
+            borderColor: '#f59e0b',
+            background: '#fffbeb',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+            <div>
+              <strong style={{ display: 'block', fontSize: 15, color: '#92400e', marginBottom: 4 }}>
+                Request Already Accepted (1st-Come-1st-Serve){takenByWinner.bookingId ? ` · Booking #${takenByWinner.bookingId}` : ''}
+              </strong>
+              <p style={{ margin: 0, fontSize: 13.5, color: '#78350f' }}>
+                Accepted by: <strong>{takenByWinner.driver.name}</strong>
+                {takenByWinner.driver.vehicleNumber ? ` · Vehicle: ${takenByWinner.driver.vehicleNumber}` : ''}
+                {takenByWinner.driver.vehicleType ? ` (${takenByWinner.driver.vehicleType})` : ''}
+                {takenByWinner.driver.phone ? ` · Phone: ${takenByWinner.driver.phone}` : ''}
+              </p>
+              <small style={{ color: '#92400e' }}>You remain ONLINE and ready for the next nearby call.</small>
+            </div>
+            <button
+              type="button"
+              className="button button-small button-secondary"
+              onClick={() => setTakenByWinner(null)}
+            >
+              Dismiss
+            </button>
+          </div>
+        </section>
       )}
 
       {/* Onboarding Gate if not registered or not VERIFIED */}

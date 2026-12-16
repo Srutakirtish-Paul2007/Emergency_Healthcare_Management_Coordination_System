@@ -11,7 +11,7 @@ const {
   streamBookingLocation,
 } = require('../controllers/amb_gps.controller');
 
-const gpsWriteLimiter = createRateLimiter({ windowMs: 1000, maxRequests: 2 });
+const gpsWriteLimiter = createRateLimiter({ windowMs: 1000, maxRequests: 5 });
 
 router.post('/location', auth, requireRoles('driver', 'ambulance_driver', 'admin', 'hospital'), gpsWriteLimiter, updateLocation);
 router.get('/location/:ambulanceId', auth, getLocationByAmbulance);

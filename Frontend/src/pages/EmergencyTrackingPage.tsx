@@ -24,7 +24,6 @@ import {
   createPinIcon,
   createVehicleDirectionIcon,
   fetchRoadRoute,
-  haversineMeters,
   startRealGpsWatcher,
   type RoadRouteResult,
 } from '../utils/navigation'
@@ -339,7 +338,7 @@ export function EmergencyTrackingPage() {
     details != null &&
     ['REQUESTED', 'AMBULANCE_ASSIGNED', 'EN_ROUTE_PICKUP', 'ARRIVED_PICKUP'].includes(details.booking.status)
 
-  // Continuously sync booking person's live GPS while awaiting ambulance pickup (watchPosition + 5s active poll)
+  // Continuously sync booking person's live GPS while awaiting ambulance pickup (watchPosition + 2s accuracy-filtered poll)
   useEffect(() => {
     if (!shareLivePickup || !awaitingPickup || !bookingId) return
 
@@ -348,32 +347,58 @@ export function EmergencyTrackingPage() {
       (sample) => {
         void syncPickupLocationToServer(sample.lat, sample.lng)
       },
-      () => {}
+      () => {},
+      2000
     )
-
-    const pollTimer = window.setInterval(() => {
-      if (!('geolocation' in navigator)) return
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const next = {
-            lat: Number(pos.coords.latitude.toFixed(6)),
-            lng: Number(pos.coords.longitude.toFixed(6)),
-          }
-          const prev = latestPickupRef.current
-          if (!prev || haversineMeters(prev, next) >= 4) {
-            void syncPickupLocationToServer(next.lat, next.lng)
-          }
-        },
-        () => {},
-        { enableHighAccuracy: true, maximumAge: 0, timeout: 4500 }
-      )
-    }, 5000)
 
     return () => {
       stopWatch()
-      window.clearInterval(pollTimer)
     }
   }, [shareLivePickup, awaitingPickup, bookingId, syncPickupLocationToServer])
+
+  // 2-second fallback poll for driver's live GPS & ETA so patient sees ambulance movement even if Socket.IO reconnects
+  const trackingStatus = details?.booking.status
+  useEffect(() => {
+    if (!bookingId || !trackingStatus) return
+    if (['ADMITTED', 'COMPLETED', 'CANCELLED'].includes(trackingStatus)) return
+
+    const timer = window.setInterval(async () => {
+      try {
+        const token = getAuthToken()
+        const headers = token ? { Authorization: `Bearer ${token}` } : {}
+        const [detailRes, etaRes] = await Promise.all([
+          api.get<BookingDetails>(`/api/eme_book/bookings/${bookingId}`, { headers }),
+          api.get<EtaInfo>(`/api/amb_gps/eta/${bookingId}`, { headers }),
+        ])
+        setDetails((prev) =>
+          prev
+            ? {
+                ...detailRes.data,
+                booking: {
+                  ...detailRes.data.booking,
+                  // Preserve newer local pickup coords if patient just moved locally
+                  pickup_lat: prev.booking.pickup_lat ?? detailRes.data.booking.pickup_lat,
+                  pickup_lng: prev.booking.pickup_lng ?? detailRes.data.booking.pickup_lng,
+                },
+              }
+            : detailRes.data
+        )
+        setEta(etaRes.data)
+        if (detailRes.data.latestGps) {
+          setLivePosition({
+            lat: detailRes.data.latestGps.lat,
+            lng: detailRes.data.latestGps.lng,
+            speed: detailRes.data.latestGps.speed,
+            heading: detailRes.data.latestGps.heading,
+          })
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+    }, 2000)
+
+    return () => window.clearInterval(timer)
+  }, [bookingId, trackingStatus])
 
   const handleSyncMyLocationNow = () => {
     if (!('geolocation' in navigator)) {
@@ -489,6 +514,10 @@ export function EmergencyTrackingPage() {
     Math.round(
       (livePosition?.lng ?? Number(details?.ambulance?.current_longitude ?? details?.hospital?.longitude ?? 0)) * 10000
     ) / 10000
+  const routeAmbHeading =
+    livePosition?.speed && livePosition.speed > 3 && livePosition.heading != null
+      ? Math.round(livePosition.heading / 15) * 15
+      : null
 
   // Real OSRM road route for active ambulance leg
   useEffect(() => {
@@ -509,7 +538,8 @@ export function EmergencyTrackingPage() {
           { lat: routeAmbLat, lng: routeAmbLng },
           { lat: destLat, lng: destLng },
         ],
-        controller.signal
+        controller.signal,
+        routeAmbHeading
       )
       if (controller.signal.aborted || !mapRef.current) return
       setRouteInfo(route)
@@ -530,7 +560,7 @@ export function EmergencyTrackingPage() {
       controller.abort()
       window.clearTimeout(timer)
     }
-  }, [details, routeAmbLat, routeAmbLng])
+  }, [details, routeAmbLat, routeAmbLng, routeAmbHeading])
 
   useEffect(() => {
     return () => {

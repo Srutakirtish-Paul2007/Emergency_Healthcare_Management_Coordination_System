@@ -12,12 +12,12 @@ const emeBookService = require('./eme_book.service');
 
 function getDispatchConfig() {
   return {
-    radiusKm: Number(process.env.DISPATCH_RADIUS_KM || 25),
-    maxOffers: Number(process.env.DISPATCH_MAX_OFFERS || 5),
+    radiusKm: Number(process.env.DISPATCH_RADIUS_KM || 20),
+    maxOffers: Number(process.env.DISPATCH_MAX_OFFERS || 50),
     offerTtlSeconds: Number(process.env.OFFER_TTL_SECONDS || 30),
     heartbeatStaleSeconds: Number(process.env.HEARTBEAT_STALE_SECONDS || 60),
-    maxAttempts: Number(process.env.DISPATCH_MAX_ATTEMPTS || 10),
-    gpsIntervalMs: Number(process.env.GPS_PING_INTERVAL_MS || 4000),
+    maxAttempts: Number(process.env.DISPATCH_MAX_ATTEMPTS || 50),
+    gpsIntervalMs: Number(process.env.GPS_PING_INTERVAL_MS || 2000),
   };
 }
 
@@ -662,9 +662,41 @@ async function acceptOffer(userId, offerId) {
     }
 
     if (booking.status !== 'REQUESTED' || offer.status !== 'PENDING' || new Date(offer.expires_at) <= now) {
-      const err = new Error(`Offer is no longer available (booking=${booking.status}, offer=${offer.status})`);
+      let acceptedBy = null;
+      if (booking.driver_id || booking.ambulance_id) {
+        const [winUser, winProfile, winAmb] = await Promise.all([
+          booking.driver_id
+            ? trx('users').where({ id: booking.driver_id }).select('id', 'name', 'phone_number').first()
+            : null,
+          booking.driver_id
+            ? trx('driver_profiles')
+                .where({ user_id: booking.driver_id })
+                .select('vehicle_reg_number', 'vehicle_type', 'photo_url')
+                .first()
+            : null,
+          booking.ambulance_id
+            ? trx('ambulances').where({ id: booking.ambulance_id }).select('vehicle_number', 'type').first()
+            : null,
+        ]);
+        if (winUser || winProfile || winAmb) {
+          acceptedBy = {
+            userId: winUser?.id || booking.driver_id || null,
+            name: winUser?.name || 'Assigned Driver',
+            phone: winUser?.phone_number || null,
+            vehicleNumber: winProfile?.vehicle_reg_number || winAmb?.vehicle_number || null,
+            vehicleType:
+              winProfile?.vehicle_type || (winAmb?.type ? String(winAmb.type).toUpperCase() : null),
+            photoUrl: winProfile?.photo_url || null,
+          };
+        }
+      }
+
+      const msg = acceptedBy
+        ? `Request already accepted by ${acceptedBy.name}${acceptedBy.vehicleNumber ? ` (${acceptedBy.vehicleNumber})` : ''}`
+        : `Offer is no longer available (booking=${booking.status}, offer=${offer.status})`;
+      const err = new Error(msg);
       err.statusCode = 409;
-      err.details = { bookingStatus: booking.status, offerStatus: offer.status };
+      err.details = { bookingStatus: booking.status, offerStatus: offer.status, acceptedBy };
       throw err;
     }
 
