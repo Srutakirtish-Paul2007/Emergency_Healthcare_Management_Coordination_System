@@ -26,6 +26,7 @@ import {
   fetchRoadRoute,
   promoteAlternateRouteIfDiverted,
   renderRouteLayers,
+  reverseGeocodePlace,
   startRealGpsWatcher,
   type RoadRouteResult,
 } from '../utils/navigation'
@@ -141,6 +142,7 @@ export function EmergencyTrackingPage() {
   } | null>(null)
   const [followVehicle, setFollowVehicle] = useState(true)
   const [shareLivePickup, setShareLivePickup] = useState(true)
+  const [pickPickupOnMap, setPickPickupOnMap] = useState(false)
   const [pickupSyncedAt, setPickupSyncedAt] = useState<string>('')
   const [routeInfo, setRouteInfo] = useState<RoadRouteResult | null>(null)
   const [rerouteNonce, setRerouteNonce] = useState<number>(0)
@@ -313,21 +315,26 @@ export function EmergencyTrackingPage() {
   }, [socket, bookingId, fetchTrackingData])
 
   const syncPickupLocationToServer = useCallback(
-    async (lat: number, lng: number) => {
+    async (lat: number, lng: number, pickupAddress?: string) => {
       if (!bookingId) return
       try {
         const token = getAuthToken()
         const headers = token ? { Authorization: `Bearer ${token}` } : {}
         await api.patch(
           `/api/eme_book/bookings/${bookingId}/pickup-location`,
-          { pickupLat: lat, pickupLng: lng },
+          { pickupLat: lat, pickupLng: lng, ...(pickupAddress ? { pickupAddress } : {}) },
           { headers }
         )
         setDetails((prev) =>
           prev
             ? {
                 ...prev,
-                booking: { ...prev.booking, pickup_lat: lat, pickup_lng: lng },
+                booking: {
+                  ...prev.booking,
+                  pickup_lat: lat,
+                  pickup_lng: lng,
+                  ...(pickupAddress ? { pickup_address: pickupAddress } : {}),
+                },
               }
             : prev
         )
@@ -423,6 +430,51 @@ export function EmergencyTrackingPage() {
     )
   }
 
+  // Allow patient to click on the tracking map or drag Pickup pin when "Choose on Map" is active
+  const pickPickupOnMapRef = useRef<boolean>(false)
+  useEffect(() => {
+    pickPickupOnMapRef.current = pickPickupOnMap
+  }, [pickPickupOnMap])
+
+  useEffect(() => {
+    const map = mapRef.current
+    const pickupMarker = pickupMarkerRef.current
+    if (!map || !pickupMarker) return
+
+    if (pickPickupOnMap && awaitingPickup) {
+      pickupMarker.dragging?.enable()
+    } else {
+      pickupMarker.dragging?.disable()
+    }
+
+    const applyPickedPoint = async (lat: number, lng: number) => {
+      const nextLat = Number(lat.toFixed(6))
+      const nextLng = Number(lng.toFixed(6))
+      setShareLivePickup(false)
+      const resolvedAddr = await reverseGeocodePlace(nextLat, nextLng)
+      await syncPickupLocationToServer(nextLat, nextLng, resolvedAddr || undefined)
+    }
+
+    const onMapClick = (ev: L.LeafletMouseEvent) => {
+      if (!pickPickupOnMapRef.current) return
+      void applyPickedPoint(ev.latlng.lat, ev.latlng.lng)
+    }
+
+    const onMarkerDragEnd = () => {
+      if (!pickPickupOnMapRef.current) return
+      const pos = pickupMarker.getLatLng()
+      void applyPickedPoint(pos.lat, pos.lng)
+    }
+
+    map.on('click', onMapClick)
+    pickupMarker.on('dragend', onMarkerDragEnd)
+
+    return () => {
+      map.off('click', onMapClick)
+      pickupMarker.off('dragend', onMarkerDragEnd)
+    }
+  }, [pickPickupOnMap, awaitingPickup, syncPickupLocationToServer, details?.booking.id])
+
   // Initialize Leaflet map once and keep markers + follow-vehicle camera smooth (never resets user zoom)
   useEffect(() => {
     if (!mapContainerRef.current || !details) return
@@ -451,10 +503,14 @@ export function EmergencyTrackingPage() {
     if (!pickupMarkerRef.current) {
       pickupMarkerRef.current = L.marker([pickupLat, pickupLng], {
         icon: createPinIcon('#d97706', 'Pickup'),
+        draggable: true,
         zIndexOffset: 600,
       })
         .addTo(map)
         .bindPopup(`<strong>Pickup Location</strong><br/>${details.booking.pickup_address}`)
+      if (!pickPickupOnMapRef.current) {
+        pickupMarkerRef.current.dragging?.disable()
+      }
     } else {
       pickupMarkerRef.current.setLatLng([pickupLat, pickupLng])
     }
@@ -777,6 +833,15 @@ export function EmergencyTrackingPage() {
                       <FiMapPin size={13} /> Update My Pin
                     </button>
                   )}
+                  {awaitingPickup && (
+                    <button
+                      type="button"
+                      className={`button button-small ${pickPickupOnMap ? '' : 'button-secondary'}`}
+                      onClick={() => setPickPickupOnMap((prev) => !prev)}
+                    >
+                      <FiMapPin size={13} /> {pickPickupOnMap ? 'Done Picking on Map' : 'Choose on Map'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="button button-small button-secondary"
@@ -796,6 +861,11 @@ export function EmergencyTrackingPage() {
                   </button>
                 </div>
               </div>
+              {pickPickupOnMap && awaitingPickup && (
+                <div className="form-alert success" style={{ marginBottom: 10, padding: '8px 12px', fontSize: 13 }}>
+                  <FiMapPin size={14} /> Click anywhere on the map or drag the orange <strong>Pickup</strong> pin to set your convenient pickup location for the driver.
+                </div>
+              )}
               <div
                 ref={mapContainerRef}
                 style={{ width: '100%', height: 410, borderRadius: 14, overflow: 'hidden', border: '1px solid var(--line)' }}

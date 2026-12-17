@@ -574,3 +574,47 @@ export function buildGoogleMapsDirectionsUrl(destLat: number, destLng: number, o
   }
   return `https://www.google.com/maps/dir/?${params.toString()}`
 }
+
+export type PlaceSearchResult = {
+  displayName: string
+  lat: number
+  lng: number
+}
+
+/**
+ * Search streets, landmarks, or areas via OpenStreetMap Nominatim.
+ */
+export async function searchMapPlaces(query: string, signal?: AbortSignal): Promise<PlaceSearchResult[]> {
+  const trimmed = query.trim()
+  if (trimmed.length < 2) return []
+  try {
+    const url = `https://nominatim.openstreetmap.org/search?format=json&limit=5&q=${encodeURIComponent(trimmed)}`
+    const res = await fetch(url, { signal, headers: { Accept: 'application/json' } })
+    if (!res.ok) return []
+    const rows = (await res.json()) as Array<{ display_name?: string; lat?: string; lon?: string }>
+    return rows
+      .map((r) => ({
+        displayName: r.display_name || '',
+        lat: Number(r.lat),
+        lng: Number(r.lon),
+      }))
+      .filter((r) => r.displayName && Number.isFinite(r.lat) && Number.isFinite(r.lng))
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Reverse-geocode coordinates into a readable street/locality address via Nominatim.
+ */
+export async function reverseGeocodePlace(lat: number, lng: number, signal?: AbortSignal): Promise<string | null> {
+  try {
+    const url = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}`
+    const res = await fetch(url, { signal, headers: { Accept: 'application/json' } })
+    if (!res.ok) return null
+    const data = (await res.json()) as { display_name?: string }
+    return data.display_name || null
+  } catch {
+    return null
+  }
+}

@@ -14,14 +14,21 @@ import {
   FiNavigation,
   FiPhone,
   FiRefreshCw,
+  FiSearch,
   FiShield,
   FiTruck,
+  FiX,
 } from 'react-icons/fi'
 import { Link, useNavigate } from 'react-router-dom'
 import { api, getApiError } from '../api/client'
 import { getAuthToken } from '../context/authStorage'
 import { useAuth } from '../hooks/useAuth'
-import { createPinIcon } from '../utils/navigation'
+import {
+  createPinIcon,
+  reverseGeocodePlace,
+  searchMapPlaces,
+  type PlaceSearchResult,
+} from '../utils/navigation'
 
 type BedPool = {
   id: number
@@ -85,9 +92,24 @@ export function EmergencyBookingPage() {
   })
   const [hasGpsFix, setHasGpsFix] = useState(false)
   const [locating, setLocating] = useState(false)
+  const [isMapPickerOpen, setIsMapPickerOpen] = useState(false)
+  const [draftCoords, setDraftCoords] = useState<{ lat: number; lng: number }>({
+    lat: 23.5204,
+    lng: 87.3119,
+  })
+  const [draftAddress, setDraftAddress] = useState('')
+  const [isResolvingDraftAddr, setIsResolvingDraftAddr] = useState(false)
+  const [placeQuery, setPlaceQuery] = useState('')
+  const [placeResults, setPlaceResults] = useState<PlaceSearchResult[]>([])
+  const [isSearchingPlaces, setIsSearchingPlaces] = useState(false)
+
   const pickupMapContainerRef = useRef<HTMLDivElement | null>(null)
   const pickupMapRef = useRef<L.Map | null>(null)
   const pickupMarkerRef = useRef<L.Marker | null>(null)
+  const pickerMapContainerRef = useRef<HTMLDivElement | null>(null)
+  const pickerMapRef = useRef<L.Map | null>(null)
+  const pickerMarkerRef = useRef<L.Marker | null>(null)
+  const pickerHospitalLayerRef = useRef<L.LayerGroup | null>(null)
 
   // Pre-admission emergency form fields
   const [patientName, setPatientName] = useState(user?.name || '')
@@ -222,8 +244,120 @@ export function EmergencyBookingPage() {
         pickupMapRef.current.remove()
         pickupMapRef.current = null
       }
+      if (pickerMapRef.current) {
+        pickerMapRef.current.remove()
+        pickerMapRef.current = null
+      }
     }
   }, [])
+
+  const openMapPicker = () => {
+    setDraftCoords({ lat: userCoords.lat, lng: userCoords.lng })
+    setDraftAddress(pickupAddress)
+    setPlaceResults([])
+    setIsMapPickerOpen(true)
+  }
+
+  // Resolve readable street/area name whenever draftCoords change inside the Map Picker modal
+  useEffect(() => {
+    if (!isMapPickerOpen) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(async () => {
+      setIsResolvingDraftAddr(true)
+      const label = await reverseGeocodePlace(draftCoords.lat, draftCoords.lng, controller.signal)
+      if (!controller.signal.aborted) {
+        if (label) setDraftAddress(label)
+        setIsResolvingDraftAddr(false)
+      }
+    }, 300)
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [isMapPickerOpen, draftCoords.lat, draftCoords.lng])
+
+  // Initialize & sync the full interactive Location Picker Map inside modal
+  useEffect(() => {
+    if (!isMapPickerOpen || !pickerMapContainerRef.current) return
+    if (!pickerMapRef.current) {
+      const map = L.map(pickerMapContainerRef.current).setView([draftCoords.lat, draftCoords.lng], 15)
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap contributors',
+      }).addTo(map)
+
+      const hospLayer = L.layerGroup().addTo(map)
+      pickerHospitalLayerRef.current = hospLayer
+
+      const marker = L.marker([draftCoords.lat, draftCoords.lng], {
+        icon: createPinIcon('#d97706', 'Your Pickup Location'),
+        draggable: true,
+        zIndexOffset: 1000,
+      }).addTo(map)
+
+      marker.on('dragend', () => {
+        const pos = marker.getLatLng()
+        setDraftCoords({ lat: Number(pos.lat.toFixed(6)), lng: Number(pos.lng.toFixed(6)) })
+      })
+
+      map.on('click', (ev: L.LeafletMouseEvent) => {
+        setDraftCoords({ lat: Number(ev.latlng.lat.toFixed(6)), lng: Number(ev.latlng.lng.toFixed(6)) })
+      })
+
+      pickerMarkerRef.current = marker
+      pickerMapRef.current = map
+      window.setTimeout(() => map.invalidateSize(), 80)
+    } else {
+      pickerMarkerRef.current?.setLatLng([draftCoords.lat, draftCoords.lng])
+      pickerMapRef.current.panTo([draftCoords.lat, draftCoords.lng], { animate: true })
+    }
+
+    if (pickerHospitalLayerRef.current) {
+      pickerHospitalLayerRef.current.clearLayers()
+      hospitals.forEach((h) => {
+        const hLat = Number(h.latitude)
+        const hLng = Number(h.longitude)
+        if (Number.isFinite(hLat) && Number.isFinite(hLng)) {
+          L.marker([hLat, hLng], {
+            icon: createPinIcon('#087f82', h.hospital_name),
+            zIndexOffset: 300,
+          })
+            .bindPopup(`<strong>${h.hospital_name}</strong><br/>${h.address}`)
+            .addTo(pickerHospitalLayerRef.current!)
+        }
+      })
+    }
+  }, [isMapPickerOpen, draftCoords.lat, draftCoords.lng, hospitals])
+
+  // Clean up modal Leaflet instance when modal closes
+  useEffect(() => {
+    if (isMapPickerOpen) return
+    if (pickerMapRef.current) {
+      pickerMapRef.current.remove()
+      pickerMapRef.current = null
+      pickerMarkerRef.current = null
+      pickerHospitalLayerRef.current = null
+    }
+  }, [isMapPickerOpen])
+
+  const handleSearchPlace = async (e?: FormEvent) => {
+    if (e) e.preventDefault()
+    if (placeQuery.trim().length < 2) return
+    setIsSearchingPlaces(true)
+    const results = await searchMapPlaces(placeQuery)
+    setPlaceResults(results)
+    setIsSearchingPlaces(false)
+  }
+
+  const handleConfirmMapLocation = () => {
+    setUserCoords({ lat: draftCoords.lat, lng: draftCoords.lng })
+    setHasGpsFix(true)
+    if (draftAddress.trim()) {
+      setPickupAddress(draftAddress.trim())
+    } else if (!pickupAddress.trim()) {
+      setPickupAddress(`Pinned Location (${draftCoords.lat.toFixed(4)}, ${draftCoords.lng.toFixed(4)})`)
+    }
+    setIsMapPickerOpen(false)
+  }
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -285,6 +419,13 @@ export function EmergencyBookingPage() {
         </div>
 
         <div className="doctor-header-controls">
+          <button
+            type="button"
+            className="button button-small"
+            onClick={openMapPicker}
+          >
+            <FiMapPin size={15} /> Choose Location on Map
+          </button>
           <button
             type="button"
             className="button button-small button-secondary"
@@ -580,18 +721,27 @@ export function EmergencyBookingPage() {
             </div>
 
             <div className="field">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, flexWrap: 'wrap', gap: 6 }}>
                 <label style={{ margin: 0 }}>
-                  Confirm Exact Pickup Location ({hasGpsFix ? 'GPS Detected' : 'Click map or drag pin'})
+                  Confirm Exact Pickup Location ({hasGpsFix ? 'GPS / Map Selected' : 'Click map or drag pin'})
                 </label>
-                <button
-                  type="button"
-                  className="button button-small button-secondary"
-                  onClick={() => handleDetectLocation(false)}
-                  disabled={locating}
-                >
-                  <FiCompass size={13} /> {locating ? 'Locating...' : 'Detect GPS'}
-                </button>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="button button-small"
+                    onClick={openMapPicker}
+                  >
+                    <FiMapPin size={13} /> Choose on Map
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-small button-secondary"
+                    onClick={() => handleDetectLocation(false)}
+                    disabled={locating}
+                  >
+                    <FiCompass size={13} /> {locating ? 'Locating...' : 'Detect GPS'}
+                  </button>
+                </div>
               </div>
               <div
                 ref={pickupMapContainerRef}
@@ -645,6 +795,152 @@ export function EmergencyBookingPage() {
           </form>
         </section>
       </div>
+
+      {/* INTERACTIVE CHOOSE LOCATION ON MAP MODAL */}
+      {isMapPickerOpen && (
+        <div className="doctor-modal-backdrop" onClick={() => setIsMapPickerOpen(false)}>
+          <div
+            className="doctor-modal-card"
+            style={{ width: 'min(780px, 100%)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+              <div>
+                <h2 style={{ margin: '0 0 4px', fontFamily: 'Manrope, sans-serif', fontSize: 20 }}>
+                  Choose Your Pickup Location on Map
+                </h2>
+                <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>
+                  Search a landmark/street, click anywhere on the map, or drag the orange pin to your convenient pickup spot.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="button button-small button-secondary"
+                onClick={() => setIsMapPickerOpen(false)}
+                aria-label="Close map picker"
+              >
+                <FiX size={16} />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSearchPlace}
+              style={{ display: 'flex', gap: 8, margin: '12px 0 8px', flexWrap: 'wrap' }}
+            >
+              <input
+                type="text"
+                placeholder="Search street, area, landmark (e.g. City Centre, Station Road)..."
+                value={placeQuery}
+                onChange={(e) => setPlaceQuery(e.target.value)}
+                style={{ flex: 1, minWidth: 220 }}
+              />
+              <button type="submit" className="button button-small" disabled={isSearchingPlaces}>
+                <FiSearch size={14} /> {isSearchingPlaces ? 'Searching...' : 'Search'}
+              </button>
+              <button
+                type="button"
+                className="button button-small button-secondary"
+                onClick={() => {
+                  if (!('geolocation' in navigator)) return
+                  navigator.geolocation.getCurrentPosition(
+                    (pos) => {
+                      setDraftCoords({
+                        lat: Number(pos.coords.latitude.toFixed(6)),
+                        lng: Number(pos.coords.longitude.toFixed(6)),
+                      })
+                    },
+                    () => setError('Unable to read current GPS location.'),
+                    { enableHighAccuracy: true, timeout: 8000 }
+                  )
+                }}
+              >
+                <FiCompass size={14} /> Current GPS
+              </button>
+            </form>
+
+            {placeResults.length > 0 && (
+              <div
+                style={{
+                  border: '1px solid var(--line)',
+                  borderRadius: 10,
+                  marginBottom: 10,
+                  maxHeight: 135,
+                  overflowY: 'auto',
+                  background: '#f8fafc',
+                }}
+              >
+                {placeResults.map((res, idx) => (
+                  <button
+                    key={`${res.lat}-${res.lng}-${idx}`}
+                    type="button"
+                    onClick={() => {
+                      setDraftCoords({ lat: Number(res.lat.toFixed(6)), lng: Number(res.lng.toFixed(6)) })
+                      setDraftAddress(res.displayName)
+                      setPlaceResults([])
+                    }}
+                    style={{
+                      display: 'block',
+                      width: '100%',
+                      textAlign: 'left',
+                      padding: '8px 12px',
+                      border: 'none',
+                      borderBottom: idx < placeResults.length - 1 ? '1px solid var(--line)' : 'none',
+                      background: 'transparent',
+                      cursor: 'pointer',
+                      fontSize: 13,
+                      color: 'var(--ink)',
+                    }}
+                  >
+                    <FiMapPin size={12} style={{ marginRight: 6, color: '#d97706' }} />
+                    {res.displayName}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div
+              ref={pickerMapContainerRef}
+              style={{ width: '100%', height: 360, borderRadius: 14, border: '1px solid var(--line)' }}
+            />
+
+            <div
+              style={{
+                marginTop: 12,
+                padding: '10px 12px',
+                borderRadius: 10,
+                background: '#f8fafc',
+                border: '1px solid var(--line)',
+                fontSize: 13,
+              }}
+            >
+              <strong>Selected Pickup:</strong>{' '}
+              {isResolvingDraftAddr
+                ? 'Finding street address...'
+                : draftAddress || `${draftCoords.lat.toFixed(5)}, ${draftCoords.lng.toFixed(5)}`}
+              <div style={{ fontFamily: 'monospace', color: 'var(--muted)', fontSize: 12, marginTop: 2 }}>
+                Lat: {draftCoords.lat.toFixed(6)} · Lng: {draftCoords.lng.toFixed(6)}
+              </div>
+            </div>
+
+            <div className="modal-actions" style={{ marginTop: 14 }}>
+              <button
+                type="button"
+                className="button button-small button-secondary"
+                onClick={() => setIsMapPickerOpen(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="button button-small"
+                onClick={handleConfirmMapLocation}
+              >
+                <FiCheck size={14} /> Confirm Pickup Location
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   )
 }
