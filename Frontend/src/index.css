@@ -26,10 +26,20 @@
   box-sizing: border-box;
 }
 
+html {
+  scroll-behavior: smooth;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  overflow-x: clip;
+}
+
 body {
   min-width: 320px;
   min-height: 100vh;
+  min-height: 100dvh;
   margin: 0;
+  overflow-x: clip;
+  line-height: 1.5;
 }
 
 button,
@@ -37,11 +47,15 @@ input,
 select,
 textarea {
   font: inherit;
+  touch-action: manipulation;
 }
 
 button,
-a {
+a,
+[role='button'],
+summary {
   -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
 }
 
 a {
@@ -52,6 +66,19 @@ button {
   cursor: pointer;
 }
 
+:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 2px;
+}
+
+.leaflet-container {
+  z-index: 1;
+}
+
+.leaflet-container img {
+  max-width: none;
+}
+
 ::selection {
   color: #064e50;
   background: #b7e9dc;
@@ -59,4 +86,5 @@ button {
 
 #root {
   min-height: 100vh;
+  min-height: 100dvh;
 }
