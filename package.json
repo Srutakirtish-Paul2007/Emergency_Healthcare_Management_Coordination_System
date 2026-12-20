@@ -1,0 +1,8 @@
+{
+  "name": "emergency-healthcare-management-coordination-system",
+  "private": true,
+  "scripts": {
+    "build": "npm install --prefix Backend && npm install --prefix Frontend && npm run build --prefix Frontend",
+    "start": "npm start --prefix Backend"
+  }
+}

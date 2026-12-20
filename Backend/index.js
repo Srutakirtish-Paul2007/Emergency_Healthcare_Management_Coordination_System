@@ -1,15 +1,21 @@
+const fs = require('fs');
 const path = require('path');
 const dotenv = require('dotenv');
 dotenv.config({ path: path.join(__dirname, '.env') });
 
-const express=require('express');
-const db=require('./connection');
-const app=express();
+const express = require('express');
+const db = require('./connection');
+const app = express();
 
 const http = require('http');
 const server = http.createServer(app);
 
+// Render's load balancer requires keepAliveTimeout/headersTimeout > 60s to avoid 502 Bad Gateway
+server.keepAliveTimeout = 120000;
+server.headersTimeout = 120000;
+
 const distPath = path.join(__dirname, "../Frontend/dist");
+const indexHtmlPath = path.join(distPath, 'index.html');
 
 const { initSocket, getIo } = require('./socket');
 const io = initSocket(server);
@@ -43,6 +49,11 @@ app.use((req, res, next) => {
     next();
 });
 
+// Health check endpoint for Render / load balancers
+app.get('/health', (req, res) => {
+    res.status(200).json({ status: 'ok' });
+});
+
 // Serve React static files
 app.use(express.static(distPath));
 
@@ -54,9 +65,25 @@ app.use('/api',routing);
 app.use('/api/amb_gps',ambGpsRoutes);
 app.use('/api/eme_book',emeBookRoutes);
 app.use('/api/drv_dispatch',drvDispatchRoutes);
+
 app.get('*', (req, res) => {
-    console.log(path.join(distPath, 'index.html'));
-    res.sendFile(path.join(distPath, 'index.html'));
+    if (req.path.startsWith('/api/')) {
+        return res.status(404).json({ message: 'API route not found' });
+    }
+    if (!fs.existsSync(indexHtmlPath)) {
+        return res.status(503).json({
+            message: 'Frontend build not found. Run the frontend build before starting the server.',
+        });
+    }
+    return res.sendFile(indexHtmlPath);
+});
+
+app.use((err, req, res, next) => {
+    console.error('[EXPRESS] Unhandled route error:', err);
+    if (res.headersSent) {
+        return next(err);
+    }
+    return res.status(err.statusCode || 500).json({ message: err.message || 'Internal Server Error' });
 });
 
 //DATABASE
@@ -71,11 +98,16 @@ db.raw("SELECT NOW()")
     console.log("Database Error:",err);
 });
 
+process.on('unhandledRejection', (reason) => {
+    console.error('[PROCESS] Unhandled promise rejection:', reason);
+});
+
+const PORT = Number(process.env.PORT) || 8002;
 
 if (require.main === module) {
   startDispatchScheduler(10000);
-  server.listen(process.env.PORT, () => {
-    console.log(`listening on *:${process.env.PORT}`);
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`listening on 0.0.0.0:${PORT}`);
   });
 }
 
