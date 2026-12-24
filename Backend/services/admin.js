@@ -18,8 +18,51 @@ const hospital=async(data)=>
     return value;
 }
 
+let multiHospitalSchemaPromise = null;
+
+/**
+ * Ensures the `doctors` table permits the same doctor `user_id` across
+ * multiple hospitals while still preventing duplicate entries in one hospital.
+ */
+async function ensureMultiHospitalDoctorSchema() {
+    if (!multiHospitalSchemaPromise) {
+        multiHospitalSchemaPromise = (async () => {
+            try {
+                if (!(await db.schema.hasTable('doctors'))) return;
+                const res = await db.raw(`
+                    SELECT c.conname
+                    FROM pg_constraint c
+                    JOIN pg_class t ON c.conrelid = t.oid
+                    JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(c.conkey)
+                    WHERE t.relname = 'doctors'
+                      AND c.contype = 'u'
+                      AND array_length(c.conkey, 1) = 1
+                      AND a.attname = 'user_id'
+                `);
+                for (const row of res.rows || []) {
+                    await db.raw(`ALTER TABLE doctors DROP CONSTRAINT IF EXISTS "${row.conname}"`);
+                }
+                await db.raw('DROP INDEX IF EXISTS doctors_user_id_unique');
+                await db.raw('CREATE UNIQUE INDEX IF NOT EXISTS uq_doctors_user_hospital ON doctors (user_id, hospital_id)');
+            } catch {
+                // Ignore if running against a non-Postgres dialect or read-only test mock
+            }
+        })();
+    }
+    return multiHospitalSchemaPromise;
+}
+
 const doctor=async(data)=>
 {
+    await ensureMultiHospitalDoctorSchema();
+    const existingAtHospital = await db('doctors')
+        .where({ user_id: data.user_id, hospital_id: data.hospital_id })
+        .first();
+    if (existingAtHospital) {
+        const err = new Error('This doctor account is already assigned to the selected hospital');
+        err.statusCode = 409;
+        throw err;
+    }
     const [value]=await db('doctors').insert(data).returning(['id', 'user_id', 'hospital_id', 'specialization','doctors_name','fees']);
     return value;
 }
@@ -120,25 +163,116 @@ const getAllPatients = async () => {
         .orderBy('patients.id', 'desc');
 };
 
+const hasTable = (trx, tableName) => trx.schema.hasTable(tableName);
+const hasColumn = (trx, tableName, columnName) => trx.schema.hasColumn(tableName, columnName);
+
+const clearDoctorReferences = async (trx, doctorIds) => {
+    if (!doctorIds.length) return;
+
+    if (await hasColumn(trx, 'doctors', 'active_patient_id')) {
+        await trx('doctors').whereIn('id', doctorIds).update({ active_patient_id: null });
+    }
+
+    if (await hasColumn(trx, 'patients', 'doctor_id')) {
+        const patientUpdate = { doctor_id: null };
+        if (await hasColumn(trx, 'patients', 'doctor_name')) {
+            patientUpdate.doctor_name = null;
+        }
+        await trx('patients').whereIn('doctor_id', doctorIds).update(patientUpdate);
+    }
+
+    if (await hasTable(trx, 'ipd_admissions')) {
+        await trx('ipd_admissions')
+            .whereIn('attending_doctor_id', doctorIds)
+            .update({ attending_doctor_id: null });
+    }
+};
+
+const deletePatientsCascade = async (trx, patientIds) => {
+    if (!patientIds.length) return;
+
+    if (await hasColumn(trx, 'doctors', 'active_patient_id')) {
+        await trx('doctors').whereIn('active_patient_id', patientIds).update({ active_patient_id: null });
+    }
+
+    if (await hasTable(trx, 'ipd_admissions')) {
+        await trx('ipd_admissions').whereIn('patient_id', patientIds).del();
+    }
+
+    if (await hasTable(trx, 'emergency_bookings')) {
+        await trx('emergency_bookings').whereIn('patient_id', patientIds).update({ patient_id: null });
+    }
+
+    if (await hasTable(trx, 'emergency_requests')) {
+        await trx('emergency_requests').whereIn('patient_id', patientIds).del();
+    }
+
+    await trx('patients').whereIn('id', patientIds).del();
+};
+
 const deleteHospitalById = async (hospitalId) => {
     return db.transaction(async (trx) => {
         const existing = await trx('hospitals').where({ id: hospitalId }).first();
         if (!existing) return null;
 
-        if (await trx.schema.hasTable('ipd_admissions')) {
+        const docIds = (await trx('doctors').where({ hospital_id: hospitalId }).select('id')).map((d) => d.id);
+        const patientIds = (await trx('patients').where({ hospital_id: hospitalId }).select('id')).map((p) => p.id);
+        const bedIds = (await hasTable(trx, 'beds'))
+            ? (await trx('beds').where({ hospital_id: hospitalId }).select('id')).map((b) => b.id)
+            : [];
+        const bookingIds = (await hasTable(trx, 'emergency_bookings'))
+            ? (await trx('emergency_bookings').where({ hospital_id: hospitalId }).select('id')).map((b) => b.id)
+            : [];
+
+        if (await hasTable(trx, 'ipd_admissions')) {
             await trx('ipd_admissions').where({ hospital_id: hospitalId }).del();
-        }
-
-        const patientRows = await trx('patients').where({ hospital_id: hospitalId }).select('id');
-        const patientIds = patientRows.map((p) => p.id);
-        if (patientIds.length > 0) {
-            if (await trx.schema.hasTable('emergency_requests')) {
-                await trx('emergency_requests').whereIn('patient_id', patientIds).del();
+            if (bedIds.length > 0) {
+                await trx('ipd_admissions').whereIn('bed_id', bedIds).del();
             }
-            await trx('patients').whereIn('id', patientIds).del();
         }
 
-        await trx('doctors').where({ hospital_id: hospitalId }).del();
+        if (await hasTable(trx, 'bed_reservations')) {
+            await trx('bed_reservations').where({ hospital_id: hospitalId }).del();
+            if (bookingIds.length > 0) {
+                await trx('bed_reservations').whereIn('booking_id', bookingIds).del();
+            }
+        }
+
+        if (bookingIds.length > 0) {
+            if (await hasTable(trx, 'dispatch_offers')) {
+                await trx('dispatch_offers').whereIn('booking_id', bookingIds).del();
+            }
+            if (await hasTable(trx, 'gps_locations')) {
+                await trx('gps_locations').whereIn('booking_id', bookingIds).update({ booking_id: null });
+            }
+        }
+
+        await clearDoctorReferences(trx, docIds);
+        await deletePatientsCascade(trx, patientIds);
+
+        if (await hasTable(trx, 'emergency_bookings')) {
+            await trx('emergency_bookings').where({ hospital_id: hospitalId }).del();
+        }
+        if (await hasTable(trx, 'emergency_requests')) {
+            await trx('emergency_requests').where({ hospital_id: hospitalId }).update({ hospital_id: null });
+        }
+
+        if (docIds.length > 0) {
+            await trx('doctors').whereIn('id', docIds).del();
+        }
+
+        await trx('ambulances').where({ hospital_id: hospitalId }).update({ hospital_id: null });
+
+        if (await hasTable(trx, 'beds')) {
+            await trx('beds').where({ hospital_id: hospitalId }).del();
+        }
+        if (await hasTable(trx, 'blood_bookings')) {
+            await trx('blood_bookings').where({ hospital_id: hospitalId }).del();
+        }
+        if (await hasTable(trx, 'hospital_blood_inventory')) {
+            await trx('hospital_blood_inventory').where({ hospital_id: hospitalId }).del();
+        }
+
         await trx('hospitals').where({ id: hospitalId }).del();
         return existing;
     });
@@ -149,10 +283,7 @@ const deleteDoctorById = async (doctorId) => {
         const existing = await trx('doctors').where({ id: doctorId }).first();
         if (!existing) return null;
 
-        if (await trx.schema.hasColumn('patients', 'doctor_id')) {
-            await trx('patients').where({ doctor_id: doctorId }).update({ doctor_id: null });
-        }
-
+        await clearDoctorReferences(trx, [doctorId]);
         await trx('doctors').where({ id: doctorId }).del();
         return existing;
     });
@@ -162,6 +293,19 @@ const deleteAmbulanceById = async (ambulanceId) => {
     return db.transaction(async (trx) => {
         const existing = await trx('ambulances').where({ id: ambulanceId }).first();
         if (!existing) return null;
+
+        if (await hasTable(trx, 'gps_locations')) {
+            await trx('gps_locations').where({ ambulance_id: ambulanceId }).del();
+        }
+        if (await hasTable(trx, 'driver_profiles')) {
+            await trx('driver_profiles').where({ ambulance_id: ambulanceId }).update({ ambulance_id: null });
+        }
+        if (await hasTable(trx, 'emergency_bookings')) {
+            await trx('emergency_bookings').where({ ambulance_id: ambulanceId }).update({ ambulance_id: null });
+        }
+        if (await hasTable(trx, 'emergency_requests')) {
+            await trx('emergency_requests').where({ ambulance_id: ambulanceId }).update({ ambulance_id: null });
+        }
 
         await trx('ambulances').where({ id: ambulanceId }).del();
         return existing;
@@ -176,19 +320,66 @@ const deleteUserById = async (userId) => {
             .first();
         if (!existing) return null;
 
-        const docRows = await trx('doctors').where({ user_id: userId }).select('id');
-        const docIds = docRows.map((d) => d.id);
-        if (docIds.length > 0 && (await trx.schema.hasColumn('patients', 'doctor_id'))) {
-            await trx('patients').whereIn('doctor_id', docIds).update({ doctor_id: null });
-        }
+        const docIds = (await trx('doctors').where({ user_id: userId }).select('id')).map((d) => d.id);
+        await clearDoctorReferences(trx, docIds);
 
         const createdPatients = await trx('patients').where({ created_by: userId }).select('id');
-        const patientIds = createdPatients.map((p) => p.id);
-        if (patientIds.length > 0) {
-            if (await trx.schema.hasTable('emergency_requests')) {
-                await trx('emergency_requests').whereIn('patient_id', patientIds).del();
+        const patientIdSet = new Set(createdPatients.map((p) => p.id));
+
+        if (await hasColumn(trx, 'patients', 'doctors_id')) {
+            const colInfo = await trx('patients').columnInfo('doctors_id');
+            if (colInfo && colInfo.nullable) {
+                await trx('patients').where({ doctors_id: userId }).update({ doctors_id: null });
+            } else {
+                const refPatients = await trx('patients').where({ doctors_id: userId }).select('id');
+                for (const p of refPatients) patientIdSet.add(p.id);
             }
-            await trx('patients').whereIn('id', patientIds).del();
+        }
+
+        if (await hasColumn(trx, 'patients', 'user_id')) {
+            const colInfo = await trx('patients').columnInfo('user_id');
+            if (colInfo && colInfo.nullable) {
+                await trx('patients').where({ user_id: userId }).update({ user_id: null });
+            } else {
+                const selfPatients = await trx('patients').where({ user_id: userId }).select('id');
+                for (const p of selfPatients) patientIdSet.add(p.id);
+            }
+        }
+
+        await deletePatientsCascade(trx, Array.from(patientIdSet));
+
+        if (docIds.length > 0) {
+            await trx('doctors').whereIn('id', docIds).del();
+        }
+
+        if (await hasTable(trx, 'driver_profiles')) {
+            const profileIds = (await trx('driver_profiles').where({ user_id: userId }).select('id')).map((p) => p.id);
+            if (profileIds.length > 0) {
+                if (await hasTable(trx, 'dispatch_offers')) {
+                    await trx('dispatch_offers').whereIn('driver_profile_id', profileIds).del();
+                }
+                if (await hasTable(trx, 'driver_availability')) {
+                    await trx('driver_availability').whereIn('driver_profile_id', profileIds).del();
+                }
+                if (await hasTable(trx, 'driver_documents')) {
+                    await trx('driver_documents').whereIn('driver_profile_id', profileIds).del();
+                }
+                await trx('driver_profiles').whereIn('id', profileIds).del();
+            }
+            await trx('driver_profiles').where({ verified_by: userId }).update({ verified_by: null });
+        }
+
+        await trx('ambulances').where({ driver_id: userId }).update({ driver_id: null });
+
+        if (await hasTable(trx, 'emergency_bookings')) {
+            await trx('emergency_bookings').where({ created_by_user_id: userId }).update({ created_by_user_id: null });
+            if (await hasColumn(trx, 'emergency_bookings', 'driver_id')) {
+                await trx('emergency_bookings').where({ driver_id: userId }).update({ driver_id: null });
+            }
+        }
+
+        if (await hasTable(trx, 'blood_bookings')) {
+            await trx('blood_bookings').where({ user_id: userId }).update({ user_id: null });
         }
 
         await trx('users').where({ id: userId }).del();

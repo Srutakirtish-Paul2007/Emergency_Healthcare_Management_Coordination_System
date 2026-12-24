@@ -129,6 +129,12 @@ export function BloodInventoryManager({
         `/api/blood-banks/hospitals/${hospitalId}/inventory/${encodeURIComponent(bloodGroup)}`,
         { headers }
       )
+      setPriceDraft((prev) => {
+        if (!(bloodGroup in prev)) return prev
+        const next = { ...prev }
+        delete next[bloodGroup]
+        return next
+      })
       setNotice(`Removed ${bloodGroup} from ${hospitalName || 'hospital'}.`)
       await onUpdated()
     } catch (err) {

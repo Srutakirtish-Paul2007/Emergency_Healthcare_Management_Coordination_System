@@ -154,7 +154,12 @@ const updateHospitalBloodStatus = async (req, res) => {
 const deleteHospitalBloodGroup = async (req, res) => {
   try {
     const hospitalId = Number(req.params.hospitalId);
-    const bloodGroup = decodeURIComponent(req.params.bloodGroup || '');
+    let bloodGroup = '';
+    try {
+      bloodGroup = decodeURIComponent(req.params.bloodGroup || '').trim();
+    } catch {
+      bloodGroup = String(req.params.bloodGroup || '').trim();
+    }
     if (!Number.isInteger(hospitalId) || hospitalId <= 0 || !bloodGroup) {
       return res.status(400).json({ message: 'Invalid hospital ID or blood group' });
     }

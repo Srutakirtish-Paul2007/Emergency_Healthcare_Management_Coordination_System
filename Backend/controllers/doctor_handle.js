@@ -45,24 +45,27 @@ async function getAccessibleDoctorProfiles(user) {
                 'hospitals.address as hospital_address',
                 'hospitals.phone_no as hospital_phone'
             )
+            .orderBy('hospitals.hospital_name', 'asc')
             .orderBy('doctors.id', 'asc');
 
     if (user.role === 'admin' || user.role === 'hospital') {
         return await baseQuery();
     }
 
-    // 1. Direct user_id match
-    let profiles = await baseQuery().where('doctors.user_id', user.id);
-    if (profiles.length > 0) {
-        return profiles;
-    }
-
-    // 2. Fallback: match logged-in user's name to doctors_name
+    const allDocs = await baseQuery();
     const userRow = await db('users').where({ id: user.id }).select('name').first();
-    if (userRow?.name) {
-        const target = normalizeDoctorName(userRow.name);
-        const allDocs = await baseQuery();
-        profiles = allDocs.filter((d) => normalizeDoctorName(d.doctors_name) === target);
+    const targetName = userRow?.name ? normalizeDoctorName(userRow.name) : '';
+
+    // Combine direct user_id matches and name matches across multiple hospitals, deduplicated by profile id
+    const seen = new Set();
+    const profiles = [];
+    for (const doc of allDocs) {
+        const matchesUserId = Number(doc.user_id) === Number(user.id);
+        const matchesName = targetName && normalizeDoctorName(doc.doctors_name) === targetName;
+        if ((matchesUserId || matchesName) && !seen.has(doc.id)) {
+            seen.add(doc.id);
+            profiles.push(doc);
+        }
     }
 
     return profiles;

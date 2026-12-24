@@ -4187,15 +4187,25 @@
 /* Doctor Queue & Call Dashboard Styles */
 .doctor-dashboard-header {
   display: flex;
-  align-items: flex-end;
+  align-items: flex-start;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 16px;
-  margin-bottom: 24px;
+  gap: 18px;
+  padding: 20px 22px;
+  margin-bottom: 18px;
+  border-radius: 18px;
+  background: linear-gradient(135deg, #ffffff 0%, #f3faf9 100%);
+  border: 1.5px solid #cbe4e1;
+  box-shadow: 0 12px 30px rgba(8, 127, 130, 0.06);
+}
+
+.doctor-dashboard-identity {
+  flex: 1 1 420px;
+  min-width: 0;
 }
 
 .doctor-dashboard-header h1 {
-  margin: 8px 0 6px;
+  margin: 8px 0 12px;
   font-family: Manrope, sans-serif;
   font-size: clamp(26px, 3vw, 34px);
   letter-spacing: -0.9px;
@@ -4206,6 +4216,256 @@
   margin: 0;
   color: var(--muted);
   font-size: 14px;
+}
+
+.doctor-overview-hospital-card {
+  background: white;
+  border: 1.5px solid #cbe4e1;
+  border-radius: 18px;
+  padding: 18px 20px;
+  margin-bottom: 20px;
+  box-shadow: 0 12px 30px rgba(8, 127, 130, 0.06);
+}
+
+.doctor-hospital-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 15px;
+  padding: 15px 18px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #e7f6f5 0%, #f7fcfb 100%);
+  border: 1.5px solid #8fd1cb;
+}
+
+.doctor-hospital-icon {
+  width: 46px;
+  height: 46px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: linear-gradient(135deg, var(--teal) 0%, var(--teal-dark) 100%);
+  color: #ffffff;
+  box-shadow: 0 8px 18px rgba(8, 127, 130, 0.24);
+}
+
+.doctor-hospital-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.doctor-hospital-kicker {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--teal-dark);
+  margin-bottom: 3px;
+}
+
+.doctor-hospital-name {
+  font-family: Manrope, sans-serif;
+  font-size: clamp(20px, 2.3vw, 25px);
+  font-weight: 800;
+  line-height: 1.2;
+  letter-spacing: -0.4px;
+  color: #0b2c33;
+  word-break: break-word;
+}
+
+.doctor-hospital-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 9px;
+}
+
+.doctor-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid #cce3e0;
+  color: #24454f;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.doctor-meta-chip.spec {
+  background: #0f766e;
+  border-color: #0f766e;
+  color: #ffffff;
+}
+
+.doctor-meta-chip.duty-on {
+  background: #dcfce7;
+  border-color: #86efac;
+  color: #166534;
+}
+
+.doctor-meta-chip.duty-off {
+  background: #fef3c7;
+  border-color: #fcd34d;
+  color: #92400e;
+}
+
+.doctor-hospital-address {
+  margin-top: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #46616a;
+}
+
+.doctor-hospital-switcher {
+  background: #ffffff;
+  border: 1.5px solid #dcebe9;
+  border-radius: 16px;
+  padding: 16px 18px;
+  margin-bottom: 22px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.04);
+}
+
+.hospital-switcher-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.hospital-switcher-label {
+  display: block;
+  font-family: Manrope, sans-serif;
+  font-size: 14.5px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.hospital-switcher-sub {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.hospital-switch-pills {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+}
+
+.hospital-switch-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 13px;
+  border: 1.5px solid #dce8e7;
+  background: #f9fcfc;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+}
+
+.hospital-switch-pill:hover:not(:disabled) {
+  border-color: var(--teal);
+  background: #f0faf9;
+  transform: translateY(-1px);
+}
+
+.hospital-switch-pill.active {
+  border-color: var(--teal);
+  background: linear-gradient(135deg, #e3f5f3 0%, #f4fbfa 100%);
+  box-shadow: 0 8px 20px rgba(8, 127, 130, 0.14);
+}
+
+.hospital-switch-pill:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.hospital-switch-pill-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.hospital-switch-pill-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: #e2f2f1;
+  color: var(--teal-dark);
+}
+
+.hospital-switch-pill.active .hospital-switch-pill-icon {
+  background: var(--teal);
+  color: #ffffff;
+}
+
+.hospital-switch-pill-text {
+  min-width: 0;
+}
+
+.hospital-switch-pill-text strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #0b2c33;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hospital-switch-pill-text small {
+  display: block;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hospital-switch-pill-badges {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.hospital-duty-dot {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.hospital-duty-dot.on {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.hospital-duty-dot.off {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.hospital-booked-chip {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--teal-dark);
 }
 
 .doctor-header-controls {
@@ -4219,14 +4479,20 @@
 .doctor-profile-select {
   min-height: 42px;
   max-width: 100%;
-  min-width: 0;
+  min-width: 240px;
   padding: 0 12px;
-  border: 1.5px solid #dce8e7;
+  border: 1.5px solid #c9dedc;
   border-radius: 10px;
   background: white;
   color: var(--ink);
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: 700;
+}
+
+.doctor-profile-select:focus {
+  outline: none;
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px rgba(8, 127, 130, 0.14);
 }
 
 .doctor-call-console {
@@ -4858,9 +5124,20 @@
   }
 
   .doctor-call-console,
+  .doctor-dashboard-header,
+  .doctor-hospital-switcher,
+  .doctor-overview-hospital-card,
   .segregated-role-block,
   .active-mission-card {
     padding: 16px;
+  }
+
+  .doctor-hospital-banner {
+    padding: 13px 14px;
+  }
+
+  .hospital-switch-pills {
+    grid-template-columns: 1fr;
   }
 }
 
@@ -4871,6 +5148,7 @@
 
   .doctor-profile-select {
     width: 100%;
+    min-width: 0;
   }
 
   .vehicle-status-toggles {

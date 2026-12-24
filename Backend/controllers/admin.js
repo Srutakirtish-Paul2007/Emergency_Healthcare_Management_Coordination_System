@@ -99,7 +99,10 @@ const add_doctors = async (req, res) => {
         return res.status(201).json({ message: `Doctors Details Updated Sucessfully`, doc });
     } catch (err) {
         console.error(err);
-        res.status(500).json({ message: err.message });
+        if (err.code === '23505') {
+            return res.status(409).json({ message: 'This doctor is already assigned to the selected hospital' });
+        }
+        res.status(err.statusCode || 500).json({ message: err.message });
     }
 };
 

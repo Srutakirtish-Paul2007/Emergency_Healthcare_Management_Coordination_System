@@ -228,7 +228,7 @@ function getTabFromLocation(pathname: string, search: string): AdminTab {
 
 export function AdminPortalPage() {
   const { user } = useAuth()
-  const isAdmin = user?.role === 'admin'
+  const isAdmin = String(user?.role || '').trim().toLowerCase() === 'admin'
   const location = useLocation()
   const [selectedTab, setSelectedTab] = useState<AdminTab | null>(null)
   const activeTab: AdminTab = selectedTab ?? getTabFromLocation(location.pathname, location.search)
@@ -493,12 +493,15 @@ export function AdminPortalPage() {
 
       if (resource === 'hospitals') {
         setSqlHospitals((prev) => prev.filter((item) => item.id !== id))
+        setSqlDoctors((prev) => prev.filter((item) => item.hospital_id !== id))
+        setSqlBloodBookings((prev) => prev.filter((item) => item.hospital_id !== id))
       } else if (resource === 'doctors') {
         setSqlDoctors((prev) => prev.filter((item) => item.id !== id))
       } else if (resource === 'ambulances') {
         setSqlAmbulances((prev) => prev.filter((item) => item.id !== id))
       } else if (resource === 'users') {
         setSqlUsers((prev) => prev.filter((item) => item.id !== id))
+        setSqlDoctors((prev) => prev.filter((item) => item.user_id !== id))
       } else if (resource === 'blood-bookings') {
         setSqlBloodBookings((prev) => prev.filter((item) => item.id !== id))
       }
@@ -1406,7 +1409,7 @@ export function AdminPortalPage() {
             {selectedBloodHospitalId && (
               <div style={{ marginTop: 16 }}>
                 <BloodInventoryManager
-                  mode="admin"
+                  mode={isAdmin ? 'admin' : 'hospital'}
                   hospitalId={selectedBloodHospitalId}
                   hospitalName={sqlHospitals.find((h) => h.id === selectedBloodHospitalId)?.hospital_name}
                   isBloodBank={Boolean(sqlHospitals.find((h) => h.id === selectedBloodHospitalId)?.is_blood_bank)}

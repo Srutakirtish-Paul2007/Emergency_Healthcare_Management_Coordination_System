@@ -1,21 +1,133 @@
+import { useCallback, useEffect, useState } from 'react'
 import {
   FiActivity,
   FiArrowRight,
+  FiClock,
   FiDroplet,
   FiHeart,
   FiHome,
   FiInfo,
+  FiMapPin,
+  FiPause,
+  FiPhone,
   FiShield,
   FiTruck,
   FiUserCheck,
   FiUsers,
 } from 'react-icons/fi'
 import { Link } from 'react-router-dom'
+import { api, getApiError } from '../api/client'
+import { getAuthToken } from '../context/authStorage'
 import { useAuth } from '../hooks/useAuth'
+
+type DoctorDashboardProfile = {
+  id: number
+  hospital_id: number
+  hospital_name?: string
+  hospital_city?: string
+  hospital_address?: string
+  hospital_phone?: string
+  doctors_name: string
+  specialization: string
+  is_available: boolean
+  fees?: string | number
+  no_of_patients_booked?: number
+  queue_status?: string
+}
+
+type DoctorDashboardStats = {
+  total: number
+  waiting: number
+  calling: number
+  in_consultation: number
+  on_hold: number
+  completed: number
+}
+
+type DoctorQueueOverview = {
+  doctor: DoctorDashboardProfile | null
+  profiles: DoctorDashboardProfile[]
+  patients: Array<{ id: number; queue_status?: string }>
+  stats?: DoctorDashboardStats
+}
+
+const ACTIVE_DOCTOR_STORAGE_KEY = 'carebridge_active_doctor_profile_id'
 
 export function DashboardPage() {
   const { user } = useAuth()
   const role = user?.role || 'user'
+
+  const [doctorContext, setDoctorContext] = useState<DoctorQueueOverview | null>(null)
+  const [doctorSwitching, setDoctorSwitching] = useState(false)
+  const [doctorError, setDoctorError] = useState('')
+
+  const loadDoctorHospitalDashboard = useCallback(async (doctorId?: number | null) => {
+    try {
+      const token = getAuthToken()
+      const headers = token ? { Authorization: `Bearer ${token}` } : {}
+      const savedId =
+        doctorId ??
+        (() => {
+          try {
+            const parsed = Number(localStorage.getItem(ACTIVE_DOCTOR_STORAGE_KEY))
+            return Number.isInteger(parsed) && parsed > 0 ? parsed : null
+          } catch {
+            return null
+          }
+        })()
+      const qs = savedId ? `?doctor_id=${savedId}` : ''
+      const { data } = await api.get<DoctorQueueOverview>(`/api/doctor/queue${qs}`, { headers })
+      setDoctorContext(data)
+      setDoctorError('')
+      if (data.doctor?.id) {
+        try {
+          localStorage.setItem(ACTIVE_DOCTOR_STORAGE_KEY, String(data.doctor.id))
+        } catch {
+          // Ignore storage errors
+        }
+      }
+    } catch (err) {
+      setDoctorError(getApiError(err))
+    } finally {
+      setDoctorSwitching(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (role !== 'doctor') return
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      if (!cancelled) {
+        void loadDoctorHospitalDashboard()
+      }
+    }, 0)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [role, loadDoctorHospitalDashboard])
+
+  const handleDoctorHospitalSwitch = (prof: DoctorDashboardProfile) => {
+    if (prof.id === doctorContext?.doctor?.id) return
+    setDoctorSwitching(true)
+    try {
+      localStorage.setItem(ACTIVE_DOCTOR_STORAGE_KEY, String(prof.id))
+    } catch {
+      // Ignore storage errors
+    }
+    void loadDoctorHospitalDashboard(prof.id)
+  }
+
+  const activeDoc = doctorContext?.doctor || null
+  const docProfiles = doctorContext?.profiles || []
+  const docStats = doctorContext?.stats
+  const activeQueueCount = (doctorContext?.patients || []).filter((p) => {
+    const st = p.queue_status || 'waiting'
+    return st !== 'completed' && st !== 'skipped'
+  }).length
+  const doctorConsoleUrl = activeDoc
+    ? `/doctor-dashboard?doctor_id=${activeDoc.id}&hospital_id=${activeDoc.hospital_id}`
+    : '/doctor-dashboard'
 
   return (
     <main className="app-main">
@@ -24,7 +136,10 @@ export function DashboardPage() {
           <div className="eyebrow">{role.toUpperCase()} CARE PORTAL</div>
           <h1>System Overview</h1>
           <p>
-            Welcome back, <strong>{user?.name}</strong>. Here is your operational control center.
+            Welcome back, <strong>{user?.name}</strong>.{' '}
+            {role === 'doctor' && activeDoc
+              ? `Viewing hospital dashboard for ${activeDoc.hospital_name || `Hospital #${activeDoc.hospital_id}`}.`
+              : 'Here is your operational control center.'}
           </p>
         </div>
 
@@ -34,7 +149,7 @@ export function DashboardPage() {
           </Link>
         )}
         {role === 'doctor' && (
-          <Link className="button button-small" to="/doctor-dashboard">
+          <Link className="button button-small" to={doctorConsoleUrl}>
             Doctor Queue Console <FiArrowRight size={15} />
           </Link>
         )}
@@ -70,13 +185,124 @@ export function DashboardPage() {
         )}
       </div>
 
+      {role === 'doctor' && activeDoc && (
+        <section className="doctor-overview-hospital-card" aria-label="Doctor active hospital workspace">
+          <div className="doctor-hospital-banner">
+            <div className="doctor-hospital-icon">
+              <FiHome size={22} />
+            </div>
+            <div className="doctor-hospital-copy">
+              <span className="doctor-hospital-kicker">Active Hospital Dashboard</span>
+              <div className="doctor-hospital-name">
+                {activeDoc.hospital_name || `Hospital #${activeDoc.hospital_id}`}
+              </div>
+              <div className="doctor-hospital-meta">
+                <span className="doctor-meta-chip spec">{activeDoc.specialization}</span>
+                {activeDoc.hospital_city && (
+                  <span className="doctor-meta-chip">
+                    <FiMapPin size={12} /> {activeDoc.hospital_city}
+                  </span>
+                )}
+                {activeDoc.hospital_phone && (
+                  <span className="doctor-meta-chip">
+                    <FiPhone size={12} /> {activeDoc.hospital_phone}
+                  </span>
+                )}
+                <span className={`doctor-meta-chip ${activeDoc.is_available ? 'duty-on' : 'duty-off'}`}>
+                  {activeDoc.is_available ? '● On Duty' : '○ Off Duty'}
+                </span>
+              </div>
+              {activeDoc.hospital_address && (
+                <div className="doctor-hospital-address">{activeDoc.hospital_address}</div>
+              )}
+            </div>
+          </div>
+
+          {docProfiles.length > 1 && (
+            <div className="doctor-hospital-switcher" style={{ marginTop: 14, marginBottom: 0 }}>
+              <div className="hospital-switcher-top">
+                <div>
+                  <span className="hospital-switcher-label">
+                    Switch Hospital Dashboard ({docProfiles.length} Hospitals)
+                  </span>
+                  <p className="hospital-switcher-sub">
+                    Switch hospitals to view that hospital&apos;s live queue metrics and open its console.
+                  </p>
+                </div>
+                <select
+                  aria-label="Switch active hospital on dashboard"
+                  className="doctor-profile-select"
+                  value={activeDoc.id}
+                  disabled={doctorSwitching}
+                  onChange={(e) => {
+                    const matched = docProfiles.find((p) => p.id === Number(e.target.value))
+                    if (matched) handleDoctorHospitalSwitch(matched)
+                  }}
+                >
+                  {docProfiles.map((prof) => (
+                    <option key={prof.id} value={prof.id}>
+                      {prof.hospital_name || `Hospital #${prof.hospital_id}`}
+                      {prof.hospital_city ? ` (${prof.hospital_city})` : ''} — {prof.specialization}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="hospital-switch-pills">
+                {docProfiles.map((prof) => {
+                  const isCurrent = prof.id === activeDoc.id
+                  return (
+                    <button
+                      key={prof.id}
+                      type="button"
+                      disabled={doctorSwitching}
+                      className={`hospital-switch-pill ${isCurrent ? 'active' : ''}`}
+                      onClick={() => handleDoctorHospitalSwitch(prof)}
+                    >
+                      <span className="hospital-switch-pill-main">
+                        <span className="hospital-switch-pill-icon">
+                          <FiHome size={15} />
+                        </span>
+                        <span className="hospital-switch-pill-text">
+                          <strong>{prof.hospital_name || `Hospital #${prof.hospital_id}`}</strong>
+                          <small>
+                            {prof.hospital_city ? `${prof.hospital_city} · ` : ''}
+                            {prof.specialization}
+                          </small>
+                        </span>
+                      </span>
+                      <span className="hospital-switch-pill-badges">
+                        <span className={`hospital-duty-dot ${prof.is_available ? 'on' : 'off'}`}>
+                          {prof.is_available ? 'On Duty' : 'Off Duty'}
+                        </span>
+                        <span className="hospital-booked-chip">
+                          {prof.no_of_patients_booked ?? 0} queued
+                        </span>
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {role === 'doctor' && doctorError && (
+        <div className="form-alert" role="alert" style={{ marginBottom: 18 }}>
+          <FiInfo size={16} /> {doctorError}
+        </div>
+      )}
+
       <section className="welcome-banner">
         <div className="welcome-copy">
           <div className="eyebrow">Emergency Healthcare Management System</div>
           <h2>Good to have you here, {user?.name ? user.name.split(' ')[0] : 'there'}.</h2>
           <p>
-            Logged in with <strong>{role.toUpperCase()}</strong> authority. Your connected tools and
-            actions are ready below.
+            Logged in with <strong>{role.toUpperCase()}</strong> authority
+            {role === 'doctor' && activeDoc
+              ? ` · Active at ${activeDoc.hospital_name || `Hospital #${activeDoc.hospital_id}`}`
+              : ''}. Your connected tools and actions are ready below.
           </p>
         </div>
 
@@ -86,48 +312,92 @@ export function DashboardPage() {
         </div>
       </section>
 
-      {/* Real-time System Metrics */}
-      <div className="metric-strip">
-        <div className="metric-card">
-          <div className="metric-icon teal">
-            <FiHome size={20} />
+      {/* Real-time System Metrics (Per-Hospital for Doctors) */}
+      {role === 'doctor' && activeDoc ? (
+        <div className="metric-strip">
+          <div className="metric-card">
+            <div className="metric-icon teal">
+              <FiUsers size={20} />
+            </div>
+            <div className="metric-data">
+              <strong>{activeQueueCount}</strong>
+              <span>Active in Queue ({activeDoc.hospital_name || `Hospital #${activeDoc.hospital_id}`})</span>
+            </div>
           </div>
-          <div className="metric-data">
-            <strong>24/7 ER</strong>
-            <span>Trauma Centers Ready</span>
-          </div>
-        </div>
 
-        <div className="metric-card">
-          <div className="metric-icon rose">
-            <FiTruck size={20} />
+          <div className="metric-card">
+            <div className="metric-icon amber">
+              <FiClock size={20} />
+            </div>
+            <div className="metric-data">
+              <strong>{docStats?.waiting ?? 0}</strong>
+              <span>Waiting at Hospital</span>
+            </div>
           </div>
-          <div className="metric-data">
-            <strong>100%</strong>
-            <span>Fleet GPS Monitored</span>
-          </div>
-        </div>
 
-        <div className="metric-card">
-          <div className="metric-icon mint">
-            <FiActivity size={20} />
+          <div className="metric-card">
+            <div className="metric-icon rose">
+              <FiPause size={20} />
+            </div>
+            <div className="metric-data">
+              <strong>{docStats?.on_hold ?? 0}</strong>
+              <span>Patients On Hold</span>
+            </div>
           </div>
-          <div className="metric-data">
-            <strong>Priority 1</strong>
-            <span>Triage Ready Response</span>
-          </div>
-        </div>
 
-        <div className="metric-card">
-          <div className="metric-icon amber">
-            <FiUsers size={20} />
-          </div>
-          <div className="metric-data">
-            <strong>Connected</strong>
-            <span>Doctors, Drivers & Hospitals</span>
+          <div className="metric-card">
+            <div className="metric-icon mint">
+              <FiActivity size={20} />
+            </div>
+            <div className="metric-data">
+              <strong>{docStats?.completed ?? 0}</strong>
+              <span>Calls Completed</span>
+            </div>
           </div>
         </div>
-      </div>
+      ) : (
+        <div className="metric-strip">
+          <div className="metric-card">
+            <div className="metric-icon teal">
+              <FiHome size={20} />
+            </div>
+            <div className="metric-data">
+              <strong>24/7 ER</strong>
+              <span>Trauma Centers Ready</span>
+            </div>
+          </div>
+
+          <div className="metric-card">
+            <div className="metric-icon rose">
+              <FiTruck size={20} />
+            </div>
+            <div className="metric-data">
+              <strong>100%</strong>
+              <span>Fleet GPS Monitored</span>
+            </div>
+          </div>
+
+          <div className="metric-card">
+            <div className="metric-icon mint">
+              <FiActivity size={20} />
+            </div>
+            <div className="metric-data">
+              <strong>Priority 1</strong>
+              <span>Triage Ready Response</span>
+            </div>
+          </div>
+
+          <div className="metric-card">
+            <div className="metric-icon amber">
+              <FiUsers size={20} />
+            </div>
+            <div className="metric-data">
+              <strong>Connected</strong>
+              <span>Doctors, Drivers & Hospitals</span>
+            </div>
+          </div>
+        </div>
+      )}
 
       <h2 className="dashboard-section-title">Available Actions</h2>
 
@@ -173,12 +443,15 @@ export function DashboardPage() {
         {/* DOCTOR ACTIONS */}
         {role === 'doctor' && (
           <>
-            <Link className="action-card" to="/doctor-dashboard">
+            <Link className="action-card" to={doctorConsoleUrl}>
               <span className="feature-icon">
                 <FiHeart size={20} />
               </span>
               <span className="action-copy">
-                <h3>Doctor Queue & Patient Call Console</h3>
+                <h3>
+                  Doctor Queue &amp; Call Console
+                  {activeDoc ? ` — ${activeDoc.hospital_name || `Hospital #${activeDoc.hospital_id}`}` : ''}
+                </h3>
                 <p>Call booked patients, hold queue, call next patient, and start or stop consultation calls.</p>
               </span>
               <FiArrowRight className="action-arrow" size={17} />

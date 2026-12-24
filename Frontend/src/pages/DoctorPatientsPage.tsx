@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   FiActivity,
   FiAlertCircle,
@@ -12,6 +12,7 @@ import {
   FiFilter,
   FiHeart,
   FiHome,
+  FiMapPin,
   FiPause,
   FiPhone,
   FiPhoneCall,
@@ -26,7 +27,7 @@ import {
   FiVolume2,
   FiVolumeX,
 } from 'react-icons/fi'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api, getApiError } from '../api/client'
 import { getAuthToken } from '../context/authStorage'
 import { useAuth } from '../hooks/useAuth'
@@ -113,13 +114,43 @@ function formatDateTime(ts?: string | null): string {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 }
 
+const ACTIVE_DOCTOR_STORAGE_KEY = 'carebridge_active_doctor_profile_id'
+
+function getInitialDoctorProfileId(searchParams: URLSearchParams): number | null {
+  const fromUrl = Number(searchParams.get('doctor_id'))
+  if (Number.isInteger(fromUrl) && fromUrl > 0) return fromUrl
+  try {
+    const saved = Number(localStorage.getItem(ACTIVE_DOCTOR_STORAGE_KEY))
+    if (Number.isInteger(saved) && saved > 0) return saved
+  } catch {
+    // Ignore storage access errors
+  }
+  return null
+}
+
+function saveActiveDoctorProfileId(doctorId: number) {
+  try {
+    localStorage.setItem(ACTIVE_DOCTOR_STORAGE_KEY, String(doctorId))
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
 export function DoctorPatientsPage() {
   const { user } = useAuth()
   const { socket, isConnected } = useSocket()
+  const [searchParams, setSearchParams] = useSearchParams()
+
+  const initialHospitalParam = Number(searchParams.get('hospital_id'))
+  const initialHospitalId =
+    Number.isInteger(initialHospitalParam) && initialHospitalParam > 0 ? initialHospitalParam : null
 
   const [doctor, setDoctor] = useState<DoctorProfile | null>(null)
   const [profiles, setProfiles] = useState<DoctorProfile[]>([])
-  const [selectedDoctorId, setSelectedDoctorId] = useState<number | null>(null)
+  const [selectedDoctorId, setSelectedDoctorId] = useState<number | null>(() =>
+    getInitialDoctorProfileId(searchParams)
+  )
+  const selectedDoctorIdRef = useRef<number | null>(selectedDoctorId)
   const [patients, setPatients] = useState<PatientQueueRecord[]>([])
   const [currentPatient, setCurrentPatient] = useState<PatientQueueRecord | null>(null)
   const [nextWaitingPatient, setNextWaitingPatient] = useState<PatientQueueRecord | null>(null)
@@ -181,8 +212,10 @@ export function DoctorPatientsPage() {
       setStats(data.stats)
     }
 
-    if (data.doctor && !selectedDoctorId) {
+    if (data.doctor) {
+      selectedDoctorIdRef.current = data.doctor.id
       setSelectedDoctorId(data.doctor.id)
+      saveActiveDoctorProfileId(data.doctor.id)
     }
 
     setSelectedPatient((prev) => {
@@ -197,18 +230,21 @@ export function DoctorPatientsPage() {
       }
       return data.currentPatient || activeQueuePatients[0]
     })
-  }, [selectedDoctorId])
+  }, [])
 
   const fetchDoctorQueue = useCallback(
-    async (docIdOverride?: number | null, silent = false) => {
+    async (docIdOverride?: number | null, silent = false, hospIdOverride?: number | null) => {
       if (!silent) setIsLoading(true)
       setError('')
       try {
         const token = getAuthToken()
         const headers = token ? { Authorization: `Bearer ${token}` } : {}
-        const targetDocId = docIdOverride ?? selectedDoctorId
-        const query = targetDocId ? `?doctor_id=${targetDocId}` : ''
-        const { data } = await api.get<DoctorQueueResponse>(`/api/doctor/queue${query}`, { headers })
+        const targetDocId = docIdOverride !== undefined ? docIdOverride : selectedDoctorIdRef.current
+        const params = new URLSearchParams()
+        if (targetDocId) params.set('doctor_id', String(targetDocId))
+        if (hospIdOverride) params.set('hospital_id', String(hospIdOverride))
+        const qs = params.toString()
+        const { data } = await api.get<DoctorQueueResponse>(`/api/doctor/queue${qs ? `?${qs}` : ''}`, { headers })
         applyQueueResponse(data)
       } catch (err) {
         setError(getApiError(err))
@@ -216,15 +252,42 @@ export function DoctorPatientsPage() {
         if (!silent) setIsLoading(false)
       }
     },
-    [applyQueueResponse, selectedDoctorId]
+    [applyQueueResponse]
+  )
+
+  const handleSwitchHospital = useCallback(
+    (nextDoctorId: number, nextHospitalId?: number) => {
+      if (!nextDoctorId || nextDoctorId === selectedDoctorIdRef.current) return
+      const matched = profiles.find((p) => p.id === nextDoctorId)
+      const resolvedHospId = nextHospitalId || matched?.hospital_id
+
+      selectedDoctorIdRef.current = nextDoctorId
+      setSelectedDoctorId(nextDoctorId)
+      saveActiveDoctorProfileId(nextDoctorId)
+      setSelectedPatient(null)
+      setSearch('')
+      setQueueFilter('all')
+      setError('')
+      setNotification('')
+
+      const nextParams = new URLSearchParams(searchParams)
+      nextParams.set('doctor_id', String(nextDoctorId))
+      if (resolvedHospId) {
+        nextParams.set('hospital_id', String(resolvedHospId))
+      }
+      setSearchParams(nextParams, { replace: true })
+
+      void fetchDoctorQueue(nextDoctorId, false, resolvedHospId)
+    },
+    [fetchDoctorQueue, profiles, searchParams, setSearchParams]
   )
 
   useEffect(() => {
     const id = window.setTimeout(() => {
-      void fetchDoctorQueue()
+      void fetchDoctorQueue(selectedDoctorIdRef.current, false, initialHospitalId)
     }, 0)
     return () => window.clearTimeout(id)
-  }, [fetchDoctorQueue])
+  }, [fetchDoctorQueue, initialHospitalId])
 
   // Live consultation duration ticker when a call is active
   useEffect(() => {
@@ -259,6 +322,9 @@ export function DoctorPatientsPage() {
 
     return () => {
       socket.emit('unsubscribe_doctor', doctor.id)
+      if (doctor.hospital_id) {
+        socket.emit('unsubscribe_hospital', doctor.hospital_id)
+      }
       socket.off('doctor_queue_updated', handleQueueUpdate)
       socket.off('hospital_doctor_queue_updated', handleQueueUpdate)
     }
@@ -363,47 +429,52 @@ export function DoctorPatientsPage() {
 
       {/* Top Doctor & Hospital Context Heading */}
       <div className="doctor-dashboard-header">
-        <div>
+        <div className="doctor-dashboard-identity">
           <div className="eyebrow">
-            <span className="eyebrow-dot" /> Doctor Consultation & Queue Console
+            <span className="eyebrow-dot" /> Doctor Consultation &amp; Queue Console
           </div>
           <h1>{doctor ? doctor.doctors_name : user?.name || 'Doctor Dashboard'}</h1>
-          <p>
-            {doctor ? (
-              <>
-                <strong>{doctor.specialization}</strong> at{' '}
-                <strong style={{ color: 'var(--teal-dark)' }}>
-                  <FiHome size={14} style={{ verticalAlign: '-2px', marginRight: 4 }} />
+
+          {doctor ? (
+            <div className="doctor-hospital-banner" role="region" aria-label="Active hospital dashboard">
+              <div className="doctor-hospital-icon">
+                <FiHome size={22} />
+              </div>
+              <div className="doctor-hospital-copy">
+                <span className="doctor-hospital-kicker">Active Hospital Dashboard</span>
+                <div className="doctor-hospital-name">
                   {doctor.hospital_name || `Hospital #${doctor.hospital_id}`}
-                </strong>
-                {doctor.hospital_city ? ` · ${doctor.hospital_city}` : ''}
-              </>
-            ) : (
-              'Manage live patient calls, queue holds, and next-patient progression from your hospital database.'
-            )}
-          </p>
+                </div>
+                <div className="doctor-hospital-meta">
+                  <span className="doctor-meta-chip spec">{doctor.specialization}</span>
+                  {doctor.hospital_city && (
+                    <span className="doctor-meta-chip">
+                      <FiMapPin size={12} /> {doctor.hospital_city}
+                    </span>
+                  )}
+                  {doctor.hospital_phone && (
+                    <span className="doctor-meta-chip">
+                      <FiPhone size={12} /> {doctor.hospital_phone}
+                    </span>
+                  )}
+                  {doctor.fees !== undefined && doctor.fees !== null && doctor.fees !== '' && (
+                    <span className="doctor-meta-chip">Fee: ₹{doctor.fees}</span>
+                  )}
+                  <span className={`doctor-meta-chip ${doctor.is_available ? 'duty-on' : 'duty-off'}`}>
+                    {doctor.is_available ? '● On Duty' : '○ Off Duty'}
+                  </span>
+                </div>
+                {doctor.hospital_address && (
+                  <div className="doctor-hospital-address">{doctor.hospital_address}</div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <p>Manage live patient calls, queue holds, and next-patient progression from your hospital database.</p>
+          )}
         </div>
 
         <div className="doctor-header-controls">
-          {profiles.length > 1 && (
-            <select
-              aria-label="Select doctor profile and hospital"
-              className="doctor-profile-select"
-              value={doctor?.id || ''}
-              onChange={(e) => {
-                const nextId = Number(e.target.value)
-                setSelectedDoctorId(nextId)
-                void fetchDoctorQueue(nextId)
-              }}
-            >
-              {profiles.map((prof) => (
-                <option key={prof.id} value={prof.id}>
-                  {prof.doctors_name} — {prof.hospital_name || `Hospital #${prof.hospital_id}`} ({prof.specialization})
-                </option>
-              ))}
-            </select>
-          )}
-
           <button
             type="button"
             className="button button-small button-secondary"
@@ -436,6 +507,78 @@ export function DoctorPatientsPage() {
           </button>
         </div>
       </div>
+
+      {/* Multi-Hospital Switcher */}
+      {profiles.length > 1 && (
+        <section className="doctor-hospital-switcher" aria-label="Switch hospital dashboard">
+          <div className="hospital-switcher-top">
+            <div>
+              <span className="hospital-switcher-label">
+                Switch Hospital Dashboard ({profiles.length} Hospitals)
+              </span>
+              <p className="hospital-switcher-sub">
+                Select a hospital to load its dedicated patient queue, active call console, and duty status.
+              </p>
+            </div>
+
+            <select
+              aria-label="Select hospital dashboard"
+              className="doctor-profile-select"
+              value={doctor?.id || ''}
+              disabled={isLoading || isActionLoading}
+              onChange={(e) => {
+                const nextId = Number(e.target.value)
+                handleSwitchHospital(nextId)
+              }}
+            >
+              {profiles.map((prof) => (
+                <option key={prof.id} value={prof.id}>
+                  {prof.hospital_name || `Hospital #${prof.hospital_id}`}
+                  {prof.hospital_city ? ` (${prof.hospital_city})` : ''} — {prof.specialization}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="hospital-switch-pills" role="tablist" aria-label="Hospital dashboards">
+            {profiles.map((prof) => {
+              const isActive = prof.id === doctor?.id
+              return (
+                <button
+                  key={prof.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  disabled={isLoading || isActionLoading}
+                  className={`hospital-switch-pill ${isActive ? 'active' : ''}`}
+                  onClick={() => handleSwitchHospital(prof.id, prof.hospital_id)}
+                >
+                  <span className="hospital-switch-pill-main">
+                    <span className="hospital-switch-pill-icon">
+                      <FiHome size={15} />
+                    </span>
+                    <span className="hospital-switch-pill-text">
+                      <strong>{prof.hospital_name || `Hospital #${prof.hospital_id}`}</strong>
+                      <small>
+                        {prof.hospital_city ? `${prof.hospital_city} · ` : ''}
+                        {prof.specialization}
+                      </small>
+                    </span>
+                  </span>
+                  <span className="hospital-switch-pill-badges">
+                    <span className={`hospital-duty-dot ${prof.is_available ? 'on' : 'off'}`}>
+                      {prof.is_available ? 'On Duty' : 'Off Duty'}
+                    </span>
+                    <span className="hospital-booked-chip">
+                      {prof.no_of_patients_booked ?? 0} queued
+                    </span>
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </section>
+      )}
 
       {error && (
         <div className="form-alert" role="alert" style={{ marginBottom: 18 }}>
