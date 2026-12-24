@@ -1,7 +1,7 @@
 import {
   FiActivity,
   FiArrowRight,
-  FiClipboard,
+  FiDroplet,
   FiHeart,
   FiHome,
   FiInfo,
@@ -53,21 +53,18 @@ export function DashboardPage() {
             <Link className="button button-small button-danger" to="/emergency">
               Emergency / Book Ambulance <FiArrowRight size={15} />
             </Link>
-            <Link className="button button-small button-secondary" to="/patients/new">
-              Patient Intake <FiArrowRight size={15} />
-            </Link>
             <Link className="button button-small" to="/choose-doctor">
               Choose Doctor <FiArrowRight size={15} />
+            </Link>
+            <Link className="button button-small button-secondary" to="/blood-banks">
+              Blood Donation Centres <FiArrowRight size={15} />
             </Link>
           </div>
         )}
         {(role === 'hospital' || role === 'hospital_admin' || role === 'ipd_desk') && (
           <div style={{ display: 'flex', gap: 10 }}>
             <Link className="button button-small" to="/ipd-desk">
-              IPD & Emergency Desk <FiArrowRight size={15} />
-            </Link>
-            <Link className="button button-small button-secondary" to="/patients/new">
-              Add Patient <FiArrowRight size={15} />
+              IPD, Blood Bank & Emergency Desk <FiArrowRight size={15} />
             </Link>
           </div>
         )}
@@ -149,24 +146,24 @@ export function DashboardPage() {
               <FiArrowRight className="action-arrow" size={17} />
             </Link>
 
-            <Link className="action-card" to="/patients/new">
-              <span className="feature-icon">
-                <FiClipboard size={20} />
-              </span>
-              <span className="action-copy">
-                <h3>Patient Profile & Health Details</h3>
-                <p>Register personal identity, vital health history, allergies, and emergency contacts.</p>
-              </span>
-              <FiArrowRight className="action-arrow" size={17} />
-            </Link>
-
             <Link className="action-card" to="/choose-doctor">
               <span className="feature-icon">
                 <FiActivity size={20} />
               </span>
               <span className="action-copy">
                 <h3>Choose Doctor by Hospital & Dept</h3>
-                <p>Select specialized physicians layer-by-layer: 1st Hospital → 2nd Department → 3rd Doctor.</p>
+                <p>Select specialized physicians layer-by-layer and book for yourself or someone else.</p>
+              </span>
+              <FiArrowRight className="action-arrow" size={17} />
+            </Link>
+
+            <Link className="action-card" to="/blood-banks" style={{ borderColor: '#fecaca', background: '#fffafa' }}>
+              <span className="feature-icon" style={{ background: '#fee2e2', color: '#dc2626' }}>
+                <FiDroplet size={20} />
+              </span>
+              <span className="action-copy">
+                <h3>Blood Donation Centres & Booking</h3>
+                <p>View blood banks, live available blood groups, contact numbers, and book blood with prescription.</p>
               </span>
               <FiArrowRight className="action-arrow" size={17} />
             </Link>
@@ -187,13 +184,13 @@ export function DashboardPage() {
               <FiArrowRight className="action-arrow" size={17} />
             </Link>
 
-            <Link className="action-card" to="/patients/new">
+            <Link className="action-card" to="/ipd-desk">
               <span className="feature-icon">
-                <FiClipboard size={20} />
+                <FiActivity size={20} />
               </span>
               <span className="action-copy">
-                <h3>Clinical Intake Form</h3>
-                <p>Register walk-in or newly transferred emergency patients directly into the system.</p>
+                <h3>IPD Admissions & Referrals</h3>
+                <p>View incoming hospital emergencies, bed availability, and refer OPD patients for admission.</p>
               </span>
               <FiArrowRight className="action-arrow" size={17} />
             </Link>
@@ -312,13 +309,13 @@ export function DashboardPage() {
               <FiArrowRight className="action-arrow" size={17} />
             </Link>
 
-            <Link className="action-card" to="/patients/new">
-              <span className="feature-icon">
-                <FiHome size={20} />
+            <Link className="action-card" to="/ipd-desk">
+              <span className="feature-icon" style={{ background: '#fee2e2', color: '#dc2626' }}>
+                <FiDroplet size={20} />
               </span>
               <span className="action-copy">
-                <h3>Patient Intake & Admission</h3>
-                <p>Register incoming emergency arrivals for your hospital facility.</p>
+                <h3>Blood Bank Inventory & Requests</h3>
+                <p>Add or update available and out-of-stock blood groups and inspect blood booking prescriptions.</p>
               </span>
               <FiArrowRight className="action-arrow" size={17} />
             </Link>

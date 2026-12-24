@@ -14,6 +14,14 @@ const {
     deleteUserById,
 } = require('../services/admin');
 
+const { BLOOD_GROUPS } = require('../services/blood_bank.service');
+
+const hospitalBloodGroupSchema = z.object({
+    blood_group: z.enum(BLOOD_GROUPS),
+    status: z.enum(['AVAILABLE', 'OUT_OF_STOCK']).default('AVAILABLE'),
+    units_available: z.coerce.number().int().min(0).max(9999).optional().default(1),
+});
+
 const hospitalCreateSchema = z.object({
     hospital_name: z.string().trim().min(1, 'Hospital name is required').max(200),
     address: z.string().trim().min(1, 'Address is required'),
@@ -26,6 +34,7 @@ const hospitalCreateSchema = z.object({
     icu_beds_available: z.coerce.number().int().min(0).optional().default(0),
     has_emergency_unit: z.boolean().optional().default(true),
     is_active: z.boolean().optional().default(true),
+    blood_groups: z.array(hospitalBloodGroupSchema).optional().default([]),
 });
 
 const doctorCreateSchema = z.object({

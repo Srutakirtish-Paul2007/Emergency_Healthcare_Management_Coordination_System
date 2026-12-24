@@ -7,6 +7,7 @@ import {
   FiCheck,
   FiCheckCircle,
   FiCompass,
+  FiDroplet,
   FiHome,
   FiPlus,
   FiRefreshCw,
@@ -20,13 +21,19 @@ import {
 } from 'react-icons/fi'
 import { Link, useLocation } from 'react-router-dom'
 import { api, getApiError } from '../api/client'
+import {
+  ALL_BLOOD_GROUPS,
+  BloodInventoryManager,
+  type BloodInventoryItem,
+} from '../components/BloodInventoryManager'
+import { CopyLinkAction } from '../components/CopyLinkAction'
 import { getAuthToken } from '../context/authStorage'
 import { useAuth } from '../hooks/useAuth'
 import { useSocket } from '../hooks/useSocket'
 
-type AdminTab = 'hospitals' | 'doctors' | 'ambulances' | 'users'
+type AdminTab = 'hospitals' | 'doctors' | 'ambulances' | 'blood' | 'users'
 type RoleDirectoryTab = 'all' | 'hospital' | 'doctor' | 'driver' | 'user' | 'admin'
-type DeletableResource = 'hospitals' | 'doctors' | 'ambulances' | 'users'
+type DeletableResource = 'hospitals' | 'doctors' | 'ambulances' | 'users' | 'blood-bookings'
 
 // SQL Record Types
 type UserRecord = {
@@ -52,6 +59,25 @@ type HospitalRecord = {
   icu_beds_available: number
   has_emergency_unit: boolean
   is_active: boolean
+  blood_inventory?: BloodInventoryItem[]
+}
+
+type BloodBookingRecord = {
+  id: number
+  hospital_id: number
+  blood_group: string
+  patient_name: string
+  contact_person_name: string
+  contact_person_phone: string
+  patient_address: string
+  prescription_photo: string
+  status: string
+  hospital_name?: string
+  hospital_city?: string
+  hospital_phone?: string
+  booked_by_name?: string
+  booked_by_email?: string
+  created_at: string
 }
 
 type DoctorRecord = {
@@ -118,6 +144,7 @@ type HospitalForm = {
   icu_beds_available: number
   has_emergency_unit: boolean
   is_active: boolean
+  blood_groups: Record<string, 'NONE' | 'AVAILABLE' | 'OUT_OF_STOCK'>
 }
 
 type DoctorForm = {
@@ -139,6 +166,10 @@ type AmbulanceForm = {
   current_longitude: string
 }
 
+const initialBloodGroupSelection: Record<string, 'NONE' | 'AVAILABLE' | 'OUT_OF_STOCK'> = Object.fromEntries(
+  ALL_BLOOD_GROUPS.map((bg) => [bg, 'NONE'])
+)
+
 const initialHospital: HospitalForm = {
   hospital_name: '',
   address: '',
@@ -151,6 +182,7 @@ const initialHospital: HospitalForm = {
   icu_beds_available: 8,
   has_emergency_unit: true,
   is_active: true,
+  blood_groups: initialBloodGroupSelection,
 }
 
 const initialDoctor: DoctorForm = {
@@ -188,6 +220,7 @@ function getTabFromLocation(pathname: string, search: string): AdminTab {
   if (pathname === '/manage-users' || search.includes('tab=users')) return 'users'
   if (search.includes('tab=doctors')) return 'doctors'
   if (search.includes('tab=ambulances')) return 'ambulances'
+  if (search.includes('tab=blood')) return 'blood'
   return 'hospitals'
 }
 
@@ -212,6 +245,8 @@ export function AdminPortalPage() {
   const [sqlDoctors, setSqlDoctors] = useState<DoctorRecord[]>([])
   const [sqlAmbulances, setSqlAmbulances] = useState<AmbulanceRecord[]>([])
   const [sqlPatients, setSqlPatients] = useState<PatientRecord[]>([])
+  const [sqlBloodBookings, setSqlBloodBookings] = useState<BloodBookingRecord[]>([])
+  const [selectedBloodHospitalId, setSelectedBloodHospitalId] = useState<number | null>(null)
   const [isLoadingSql, setIsLoadingSql] = useState<boolean>(true)
   const [sqlError, setSqlError] = useState<string>('')
 
@@ -286,12 +321,13 @@ export function AdminPortalPage() {
         const token = getAuthToken()
         const headers = token ? { Authorization: `Bearer ${token}` } : {}
 
-        const [usersRes, hospRes, docRes, ambRes, patRes] = await Promise.allSettled([
+        const [usersRes, hospRes, docRes, ambRes, patRes, bloodRes] = await Promise.allSettled([
           api.get<{ users: UserRecord[] }>('/api/admin/users', { headers }),
           api.get<{ hospitals: HospitalRecord[] }>('/api/admin/hospitals', { headers }),
           api.get<{ doctors: DoctorRecord[] }>('/api/admin/doctors', { headers }),
           api.get<{ ambulances: AmbulanceRecord[] }>('/api/admin/ambulances', { headers }),
           api.get<{ patients: PatientRecord[] }>('/api/admin/patients', { headers }),
+          api.get<{ bookings: BloodBookingRecord[] }>('/api/blood-banks/bookings', { headers }),
         ])
 
         if (ignore) return
@@ -300,7 +336,11 @@ export function AdminPortalPage() {
           setSqlUsers(usersRes.value.data.users)
         }
         if (hospRes.status === 'fulfilled' && hospRes.value.data.hospitals) {
-          setSqlHospitals(hospRes.value.data.hospitals)
+          const hList = hospRes.value.data.hospitals
+          setSqlHospitals(hList)
+          setSelectedBloodHospitalId((prev) =>
+            prev && hList.some((h) => h.id === prev) ? prev : hList[0]?.id ?? null
+          )
         }
         if (docRes.status === 'fulfilled' && docRes.value.data.doctors) {
           setSqlDoctors(docRes.value.data.doctors)
@@ -310,6 +350,9 @@ export function AdminPortalPage() {
         }
         if (patRes.status === 'fulfilled' && patRes.value.data.patients) {
           setSqlPatients(patRes.value.data.patients)
+        }
+        if (bloodRes.status === 'fulfilled' && bloodRes.value.data.bookings) {
+          setSqlBloodBookings(bloodRes.value.data.bookings)
         }
       } catch (err) {
         if (!ignore) setSqlError(getApiError(err))
@@ -344,6 +387,13 @@ export function AdminPortalPage() {
         icu_beds_available: Number(hospitalForm.icu_beds_available) || 0,
         has_emergency_unit: Boolean(hospitalForm.has_emergency_unit),
         is_active: Boolean(hospitalForm.is_active),
+        blood_groups: Object.entries(hospitalForm.blood_groups)
+          .filter(([, status]) => status !== 'NONE')
+          .map(([blood_group, status]) => ({
+            blood_group,
+            status,
+            units_available: status === 'AVAILABLE' ? 5 : 0,
+          })),
       }
 
       const { data } = await api.post<{ message?: string }>('/api/admin/hospital_update', payload, {
@@ -427,7 +477,11 @@ export function AdminPortalPage() {
     setDeletingKey(key)
     const token = getAuthToken()
     try {
-      const { data } = await api.delete<{ message?: string }>(`/api/admin/${resource}/${id}`, {
+      const deleteUrl =
+        resource === 'blood-bookings'
+          ? `/api/blood-banks/bookings/${id}`
+          : `/api/admin/${resource}/${id}`
+      const { data } = await api.delete<{ message?: string }>(deleteUrl, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       })
 
@@ -439,6 +493,8 @@ export function AdminPortalPage() {
         setSqlAmbulances((prev) => prev.filter((item) => item.id !== id))
       } else if (resource === 'users') {
         setSqlUsers((prev) => prev.filter((item) => item.id !== id))
+      } else if (resource === 'blood-bookings') {
+        setSqlBloodBookings((prev) => prev.filter((item) => item.id !== id))
       }
 
       setConfirmDelete(null)
@@ -587,6 +643,21 @@ export function AdminPortalPage() {
           <FiTruck size={17} />
           <span>Ambulances Fleet</span>
           <span className="tab-badge">{sqlAmbulances.length}</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'blood'}
+          className={`admin-tab-btn ${activeTab === 'blood' ? 'active' : ''}`}
+          onClick={() => {
+            setSelectedTab('blood')
+            resetMessages()
+          }}
+        >
+          <FiDroplet size={17} />
+          <span>Blood Bank &amp; Requests</span>
+          <span className="tab-badge">{sqlBloodBookings.length}</span>
         </button>
 
         <button
@@ -755,6 +826,34 @@ export function AdminPortalPage() {
                   </div>
                 </div>
 
+                <div className="form-section-title">
+                  <FiDroplet size={16} /> Blood Bank Availability Setup
+                </div>
+                <div className="admin-blood-form-grid">
+                  {ALL_BLOOD_GROUPS.map((bg) => (
+                    <div key={bg} className="admin-blood-form-item">
+                      <strong>{bg}</strong>
+                      <select
+                        aria-label={`Blood group ${bg} availability`}
+                        value={hospitalForm.blood_groups[bg] || 'NONE'}
+                        onChange={(e) =>
+                          setHospitalForm((prev) => ({
+                            ...prev,
+                            blood_groups: {
+                              ...prev.blood_groups,
+                              [bg]: e.target.value as 'NONE' | 'AVAILABLE' | 'OUT_OF_STOCK',
+                            },
+                          }))
+                        }
+                      >
+                        <option value="NONE">Not Set</option>
+                        <option value="AVAILABLE">Available</option>
+                        <option value="OUT_OF_STOCK">Out of Stock</option>
+                      </select>
+                    </div>
+                  ))}
+                </div>
+
                 <div className="check-row" style={{ marginTop: 12 }}>
                   <input
                     id="has-er"
@@ -917,6 +1016,34 @@ export function AdminPortalPage() {
                       onChange={(e) => setDoctorForm({ ...doctorForm, hospital_id: e.target.value })}
                     />
                   </div>
+                </div>
+
+                <div className="form-section-title">
+                  <FiDroplet size={16} /> Blood Bank Availability Setup
+                </div>
+                <div className="admin-blood-form-grid">
+                  {ALL_BLOOD_GROUPS.map((bg) => (
+                    <div key={bg} className="admin-blood-form-item">
+                      <strong>{bg}</strong>
+                      <select
+                        aria-label={`Blood group ${bg} availability`}
+                        value={hospitalForm.blood_groups[bg] || 'NONE'}
+                        onChange={(e) =>
+                          setHospitalForm((prev) => ({
+                            ...prev,
+                            blood_groups: {
+                              ...prev.blood_groups,
+                              [bg]: e.target.value as 'NONE' | 'AVAILABLE' | 'OUT_OF_STOCK',
+                            },
+                          }))
+                        }
+                      >
+                        <option value="NONE">Not Set</option>
+                        <option value="AVAILABLE">Available</option>
+                        <option value="OUT_OF_STOCK">Out of Stock</option>
+                      </select>
+                    </div>
+                  ))}
                 </div>
 
                 <div className="check-row" style={{ marginTop: 12 }}>
@@ -1173,7 +1300,175 @@ export function AdminPortalPage() {
         </div>
       )}
 
-      {/* TAB 4: SEGREGATED USER & ROLE DIRECTORY (REAL SQL DATA) */}
+      {/* TAB 4: BLOOD BANK INVENTORY & BOOKINGS */}
+      {activeTab === 'blood' && (
+        <div className="form-stack">
+          <section className="form-panel" style={{ width: '100%' }}>
+            <div className="form-heading" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+              <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
+                <span className="feature-icon" style={{ background: '#fee2e2', color: '#dc2626' }}>
+                  <FiDroplet size={20} />
+                </span>
+                <div>
+                  <h2>Manage Hospital Blood Group Stock</h2>
+                  <p>Select a hospital to add or update Available and Out of Stock blood groups.</p>
+                </div>
+              </div>
+
+              <select
+                aria-label="Select hospital for blood stock management"
+                className="doctor-profile-select"
+                value={selectedBloodHospitalId ?? ''}
+                onChange={(e) => setSelectedBloodHospitalId(Number(e.target.value))}
+              >
+                {sqlHospitals.map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {h.hospital_name} ({h.city})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {selectedBloodHospitalId && (
+              <div style={{ marginTop: 16 }}>
+                <BloodInventoryManager
+                  hospitalId={selectedBloodHospitalId}
+                  hospitalName={sqlHospitals.find((h) => h.id === selectedBloodHospitalId)?.hospital_name}
+                  inventory={sqlHospitals.find((h) => h.id === selectedBloodHospitalId)?.blood_inventory || []}
+                  onUpdated={triggerRefresh}
+                />
+              </div>
+            )}
+          </section>
+
+          <section className="form-panel" style={{ width: '100%' }}>
+            <div className="form-heading" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+              <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
+                <span className="feature-icon">
+                  <FiUsers size={20} />
+                </span>
+                <div>
+                  <h2>Blood Donation Request Bookings ({sqlBloodBookings.length})</h2>
+                  <p>All patient, contact person, address, and prescription details submitted by users.</p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                className="button button-secondary"
+                onClick={triggerRefresh}
+                style={{ gap: 7 }}
+              >
+                <FiRefreshCw size={15} className={isLoadingSql ? 'spin' : ''} /> Refresh
+              </button>
+            </div>
+
+            <div className="table-responsive" style={{ marginTop: 14 }}>
+              <table className="user-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Patient Name &amp; Address</th>
+                    <th>Blood Group</th>
+                    <th>Donation Centre &amp; Phone</th>
+                    <th>Contact Person &amp; Phone</th>
+                    <th>Doctor&apos;s Prescription</th>
+                    <th>Status</th>
+                    {isAdmin && <th>Actions</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {sqlBloodBookings.map((b) => (
+                    <tr key={b.id}>
+                      <td>#{b.id}</td>
+                      <td>
+                        <strong>{b.patient_name}</strong>
+                        <small style={{ display: 'block', color: 'var(--muted)' }}>{b.patient_address}</small>
+                        {b.booked_by_name && (
+                          <small style={{ display: 'block', color: 'var(--teal-dark)', fontSize: 11 }}>
+                            Submitted by: {b.booked_by_name}
+                          </small>
+                        )}
+                      </td>
+                      <td>
+                        <span className="blood-group-chip available">
+                          <strong>{b.blood_group}</strong>
+                        </span>
+                      </td>
+                      <td>
+                        <strong>{b.hospital_name || `Hospital #${b.hospital_id}`}</strong>
+                        <small style={{ display: 'block', color: 'var(--muted)' }}>
+                          {b.hospital_city} {b.hospital_phone ? `· ${b.hospital_phone}` : ''}
+                        </small>
+                      </td>
+                      <td>
+                        <strong>{b.contact_person_name}</strong>
+                        <small style={{ display: 'block', color: 'var(--teal)', fontWeight: 700 }}>
+                          {b.contact_person_phone}
+                        </small>
+                      </td>
+                      <td>
+                        {b.prescription_photo?.startsWith('data:image/') && (
+                          <img
+                            src={b.prescription_photo}
+                            alt={`Prescription #${b.id}`}
+                            className="prescription-thumb-mini"
+                          />
+                        )}
+                        <div style={{ marginTop: 4 }}>
+                          <CopyLinkAction
+                            url={b.prescription_photo}
+                            fallbackApiPath={`/api/blood-banks/bookings/${b.id}/prescription`}
+                            label="Copy Link"
+                          />
+                        </div>
+                      </td>
+                      <td>
+                        <select
+                          aria-label={`Status for blood booking #${b.id}`}
+                          className="doctor-profile-select"
+                          value={b.status}
+                          onChange={async (e) => {
+                            const nextStatus = e.target.value
+                            resetMessages()
+                            try {
+                              const token = getAuthToken()
+                              await api.patch(
+                                `/api/blood-banks/bookings/${b.id}/status`,
+                                { status: nextStatus },
+                                { headers: token ? { Authorization: `Bearer ${token}` } : {} }
+                              )
+                              setSuccess(`Blood booking #${b.id} updated to ${nextStatus}`)
+                              triggerRefresh()
+                            } catch (err) {
+                              setError(getApiError(err))
+                            }
+                          }}
+                        >
+                          <option value="PENDING">PENDING</option>
+                          <option value="APPROVED">APPROVED</option>
+                          <option value="COMPLETED">COMPLETED</option>
+                          <option value="REJECTED">REJECTED</option>
+                        </select>
+                      </td>
+                      {isAdmin && <td>{renderDeleteControl('blood-bookings', b.id, `${b.patient_name} (${b.blood_group})`)}</td>}
+                    </tr>
+                  ))}
+                  {sqlBloodBookings.length === 0 && (
+                    <tr>
+                      <td colSpan={isAdmin ? 8 : 7} className="empty-table-cell">
+                        No blood donation request bookings recorded yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* TAB 5: SEGREGATED USER & ROLE DIRECTORY (REAL SQL DATA) */}
       {activeTab === 'users' && (
         <section className="form-panel" style={{ width: '100%' }}>
           <div className="form-heading" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 14 }}>

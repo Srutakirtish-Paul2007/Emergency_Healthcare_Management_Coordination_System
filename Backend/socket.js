@@ -1,6 +1,7 @@
 const { Server } = require("socket.io");
 const { z } = require("zod");
 const db = require("./connection");
+const { resolveBookingPatient } = require("./services/booking_patient");
 
 const getDoctorCountSchema = z.object({
     doctor_id: z.coerce.number().int().positive().optional(),
@@ -13,10 +14,16 @@ const bookDoctorSocketSchema = z.object({
     doctor_id: z.coerce.number().int().positive().optional(),
     patient_id: z.coerce.number().int().positive().optional().nullable(),
     user_id: z.coerce.number().int().positive().optional().nullable(),
+    booking_for: z.enum(["self", "other"]).optional().default("self"),
     patient_name: z.string().trim().max(200).optional().nullable(),
+    date_of_birth: z.string().trim().optional().nullable(),
+    gender: z.string().trim().max(20).optional().nullable(),
     blood_group: z.string().trim().optional().nullable(),
     allergies: z.string().trim().optional().nullable(),
     medical_conditions: z.string().trim().optional().nullable(),
+    emergency_contact_name: z.string().trim().max(150).optional().nullable(),
+    emergency_contact_phone: z.string().trim().max(30).optional().nullable(),
+    address: z.string().trim().max(1000).optional().nullable(),
 }).refine((d) => d.doctors_id || d.doctor_id, { message: "doctors_id is required" });
 
 let io = null;
@@ -238,6 +245,12 @@ function initSocket(server) {
                     return;
                 }
 
+                if (parsed.data.booking_for === "other" && !String(parsed.data.patient_name || "").trim()) {
+                    const errMsg = "Patient name is required when booking for someone else";
+                    if (typeof ack === "function") ack({ success: false, message: errMsg });
+                    return;
+                }
+
                 // Increment booking count atomically
                 await db("doctors")
                     .where({ id: doctor.id })
@@ -250,68 +263,24 @@ function initSocket(server) {
                     .select("id", "doctors_name", "hospital_id", "no_of_patients_booked")
                     .first();
 
-                const patient_id = parsed.data.patient_id;
-                const user_id = parsed.data.user_id;
-                const patient_name = parsed.data.patient_name;
-                let linkedPatient = null;
-
-                if (patient_id) {
-                    await db("patients")
-                        .where({ id: Number(patient_id) })
-                        .update({
-                            doctor_id: doctor.id,
-                            hospital_id: Number(hospital_id),
-                            doctor_name: doctor.doctors_name,
-                            queue_status: "waiting",
-                            called_at: null,
-                            consultation_started_at: null,
-                            consultation_ended_at: null,
-                        });
-                    linkedPatient = await db("patients").where({ id: Number(patient_id) }).first();
-                } else if (user_id) {
-                    const existingPatient = await db("patients")
-                        .where({ user_id: Number(user_id) })
-                        .orWhere({ created_by: Number(user_id) })
-                        .orderBy("id", "desc")
-                        .first();
-
-                    if (existingPatient) {
-                        await db("patients")
-                            .where({ id: existingPatient.id })
-                            .update({
-                                doctor_id: doctor.id,
-                                hospital_id: Number(hospital_id),
-                                doctor_name: doctor.doctors_name,
-                                queue_status: "waiting",
-                                called_at: null,
-                                consultation_started_at: null,
-                                consultation_ended_at: null,
-                            });
-                        linkedPatient = await db("patients").where({ id: existingPatient.id }).first();
-                    } else {
-                        const userAcc = await db("users").where({ id: Number(user_id) }).first();
-                        const [newPatient] = await db("patients")
-                            .insert({
-                                patient_name: patient_name || userAcc?.name || "Registered Patient",
-                                user_id: Number(user_id),
-                                created_by: Number(user_id),
-                                date_of_birth: new Date("2000-01-01"),
-                                gender: "others",
-                                blood_group: parsed.data.blood_group || null,
-                                allergies: parsed.data.allergies || null,
-                                medical_conditions: parsed.data.medical_conditions || null,
-                                emergency_contact_name: userAcc?.name || "Self",
-                                emergency_contact_phone: userAcc?.phone_number || "0000000000",
-                                address: userAcc?.email ? `Account: ${userAcc.email}` : "Self Registered",
-                                doctor_id: doctor.id,
-                                hospital_id: Number(hospital_id),
-                                doctor_name: doctor.doctors_name,
-                                queue_status: "waiting",
-                            })
-                            .returning("*");
-                        linkedPatient = newPatient;
-                    }
-                }
+                const linkedPatient = await resolveBookingPatient(db, {
+                    doctor,
+                    hospitalId: hospital_id,
+                    patientId: parsed.data.patient_id,
+                    userId: parsed.data.user_id,
+                    bookingFor: parsed.data.booking_for,
+                    patientDetails: {
+                        patient_name: parsed.data.patient_name,
+                        date_of_birth: parsed.data.date_of_birth,
+                        gender: parsed.data.gender,
+                        blood_group: parsed.data.blood_group,
+                        allergies: parsed.data.allergies,
+                        medical_conditions: parsed.data.medical_conditions,
+                        emergency_contact_name: parsed.data.emergency_contact_name,
+                        emergency_contact_phone: parsed.data.emergency_contact_phone,
+                        address: parsed.data.address,
+                    },
+                });
 
                 const updatePayload = {
                     doctor_id: updated.id,

@@ -17,7 +17,6 @@ import {
   FiPhoneCall,
   FiPhoneOff,
   FiPlay,
-  FiPlus,
   FiRefreshCw,
   FiSearch,
   FiSkipForward,
@@ -687,10 +686,6 @@ export function DoctorPatientsPage() {
             On Hold ({stats.on_hold})
           </button>
         </div>
-
-        <Link className="button button-small" to="/patients/new">
-          <FiPlus size={15} /> New Patient Intake
-        </Link>
       </div>
 
       {/* Main Split Workspace: Queue List + Patient Clinical Dossier */}
@@ -927,12 +922,6 @@ export function DoctorPatientsPage() {
                 </div>
                 <p>{selectedPatient.address}</p>
               </div>
-            </div>
-
-            <div className="dossier-footer-cta">
-              <Link className="button button-secondary" to="/patients/new" style={{ width: '100%' }}>
-                <FiPlus size={15} /> Register Additional Patient
-              </Link>
             </div>
           </aside>
         ) : (

@@ -1,7 +1,16 @@
 const db=require('../connection');
+const {
+    ensureBloodBankSchema,
+    upsertHospitalBloodInventory,
+} = require('./blood_bank.service');
+
 const hospital=async(data)=>
 {
-    const [value]=await db('hospitals').insert(data).returning(['hospital_name','address','city','phone_no','latitude','longitude','total_beds']);
+    const { blood_groups, ...hospitalData } = data;
+    const [value]=await db('hospitals').insert(hospitalData).returning(['id','hospital_name','address','city','phone_no','latitude','longitude','total_beds']);
+    if (Array.isArray(blood_groups) && blood_groups.length > 0 && value?.id) {
+        await upsertHospitalBloodInventory(value.id, blood_groups);
+    }
     return value;
 }
 
@@ -25,9 +34,22 @@ const getAllUsers = async () => {
 };
 
 const getAllHospitals = async () => {
-    return await db('hospitals')
-        .select('*')
-        .orderBy('id', 'desc');
+    await ensureBloodBankSchema();
+    const [hospitals, inventory] = await Promise.all([
+        db('hospitals').select('*').orderBy('id', 'desc'),
+        db('hospital_blood_inventory').select('id', 'hospital_id', 'blood_group', 'status', 'units_available', 'updated_at').orderBy('blood_group', 'asc'),
+    ]);
+
+    const invMap = new Map();
+    for (const row of inventory) {
+        if (!invMap.has(row.hospital_id)) invMap.set(row.hospital_id, []);
+        invMap.get(row.hospital_id).push(row);
+    }
+
+    return hospitals.map((h) => ({
+        ...h,
+        blood_inventory: invMap.get(h.id) || [],
+    }));
 };
 
 const getAllDoctors = async () => {

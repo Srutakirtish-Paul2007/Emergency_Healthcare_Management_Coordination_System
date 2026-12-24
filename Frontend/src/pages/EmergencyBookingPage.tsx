@@ -609,6 +609,28 @@ export function EmergencyBookingPage() {
           </div>
 
           <form className="form-stack" onSubmit={handleSubmit}>
+            <div className="role-category-pills" style={{ marginBottom: 6 }}>
+              <button
+                type="button"
+                className={`category-pill ${linkSelfPatient ? 'active' : ''}`}
+                onClick={() => {
+                  setLinkSelfPatient(true)
+                  setPatientName(user?.name || '')
+                }}
+              >
+                Booking for Myself
+              </button>
+              <button
+                type="button"
+                className={`category-pill ${!linkSelfPatient ? 'active' : ''}`}
+                onClick={() => {
+                  setLinkSelfPatient(false)
+                  setPatientName('')
+                }}
+              >
+                Booking for Someone Else
+              </button>
+            </div>
             <div className="field-grid">
               <div className="field">
                 <label htmlFor="eme-patient-name">Patient Name *</label>

@@ -6,6 +6,7 @@ import type { UserRole } from './context/authContext'
 import { AppLayout } from './components/AppLayout'
 import { AdminDispatchPage } from './pages/AdminDispatchPage'
 import { AdminPortalPage } from './pages/AdminPortalPage'
+import { BloodBankPage } from './pages/BloodBankPage'
 import { ChooseDoctorPage } from './pages/ChooseDoctorPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { DoctorPatientsPage } from './pages/DoctorPatientsPage'
@@ -17,7 +18,6 @@ import { EmergencyTrackingPage } from './pages/EmergencyTrackingPage'
 import { HospitalIpdDeskPage } from './pages/HospitalIpdDeskPage'
 import { LandingPage } from './pages/LandingPage'
 import { LoginPage } from './pages/LoginPage'
-import { PatientRegistrationPage } from './pages/PatientRegistrationPage'
 import { SignupPage } from './pages/SignupPage'
 import './App.css'
 
@@ -63,9 +63,13 @@ function AppRoutes() {
       />
       <Route
         path="/patients/new"
+        element={<Navigate to="/dashboard" replace />}
+      />
+      <Route
+        path="/blood-banks"
         element={
           <ProtectedRoute>
-            <PatientRegistrationPage />
+            <BloodBankPage />
           </ProtectedRoute>
         }
       />

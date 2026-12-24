@@ -6,6 +6,7 @@ import {
   FiArrowLeft,
   FiCheck,
   FiCheckCircle,
+  FiDroplet,
   FiHome,
   FiNavigation,
   FiPlus,
@@ -16,6 +17,8 @@ import {
 } from 'react-icons/fi'
 import { Link } from 'react-router-dom'
 import { api, getApiError } from '../api/client'
+import { BloodInventoryManager, type BloodInventoryItem } from '../components/BloodInventoryManager'
+import { CopyLinkAction } from '../components/CopyLinkAction'
 import { getAuthToken } from '../context/authStorage'
 import { useSocket } from '../hooks/useSocket'
 
@@ -24,6 +27,20 @@ type HospitalItem = {
   hospital_name: string
   city: string
   address: string
+  blood_inventory?: BloodInventoryItem[]
+}
+
+type BloodBookingItem = {
+  id: number
+  hospital_id: number
+  blood_group: string
+  patient_name: string
+  contact_person_name: string
+  contact_person_phone: string
+  patient_address: string
+  prescription_photo: string
+  status: string
+  created_at: string
 }
 
 type BedItem = {
@@ -106,13 +123,14 @@ export function HospitalIpdDeskPage() {
   const [beds, setBeds] = useState<BedItem[]>([])
   const [admissions, setAdmissions] = useState<IpdAdmission[]>([])
   const [opdPatients, setOpdPatients] = useState<OpdPatientOption[]>([])
+  const [bloodBookings, setBloodBookings] = useState<BloodBookingItem[]>([])
 
   // OPD referral admission state
   const [refPatientId, setRefPatientId] = useState<string>('')
   const [refBedType, setRefBedType] = useState<'GENERAL' | 'ICU' | 'EMERGENCY' | 'OXYGEN'>('GENERAL')
   const [refNotes, setRefNotes] = useState('')
 
-  const [activeTab, setActiveTab] = useState<'incoming' | 'beds' | 'admissions'>('incoming')
+  const [activeTab, setActiveTab] = useState<'incoming' | 'beds' | 'admissions' | 'blood'>('incoming')
   const [isLoading, setIsLoading] = useState(true)
   const [isActionLoading, setIsActionLoading] = useState(false)
   const [error, setError] = useState('')
@@ -143,7 +161,7 @@ export function HospitalIpdDeskPage() {
         setSelectedHospitalId(activeHospId)
       }
 
-      const [incRes, admRes, patRes] = await Promise.all([
+      const [incRes, admRes, patRes, bloodRes] = await Promise.all([
         api.get<{
           incomingBookings: IncomingBooking[]
           reservations: BedReservation[]
@@ -151,6 +169,9 @@ export function HospitalIpdDeskPage() {
         }>(`/api/eme_book/hospitals/${activeHospId}/incoming`, { headers }),
         api.get<{ admissions: IpdAdmission[] }>('/api/eme_book/ipd/admissions', { headers }),
         api.get<{ patients: OpdPatientOption[] }>('/api/admin/patients', { headers }),
+        api.get<{ bookings: BloodBookingItem[] }>(`/api/blood-banks/bookings?hospitalId=${activeHospId}`, {
+          headers,
+        }),
       ])
 
       setError('')
@@ -159,6 +180,7 @@ export function HospitalIpdDeskPage() {
       setBeds(incRes.data.beds || [])
       setAdmissions(admRes.data.admissions || [])
       setOpdPatients(patRes.data.patients || [])
+      setBloodBookings(bloodRes.data.bookings || [])
     } catch (err) {
       setError(getApiError(err))
     } finally {
@@ -421,6 +443,13 @@ export function HospitalIpdDeskPage() {
             onClick={() => setActiveTab('admissions')}
           >
             IPD Admissions Registry ({admissions.length})
+          </button>
+          <button
+            type="button"
+            className={`pill-btn ${activeTab === 'blood' ? 'active' : ''}`}
+            onClick={() => setActiveTab('blood')}
+          >
+            <FiDroplet size={13} /> Blood Bank & Requests ({bloodBookings.length})
           </button>
         </div>
       </div>
@@ -747,6 +776,169 @@ export function HospitalIpdDeskPage() {
               </button>
             </form>
           </aside>
+        </div>
+      )}
+
+      {/* TAB 4: BLOOD BANK STOCK & REQUESTS */}
+      {activeTab === 'blood' && (
+        <div className="form-stack">
+          <section className="doctor-call-console" style={{ marginBottom: 0 }}>
+            <BloodInventoryManager
+              hospitalId={selectedHospitalId}
+              hospitalName={hospitals.find((h) => h.id === selectedHospitalId)?.hospital_name}
+              inventory={hospitals.find((h) => h.id === selectedHospitalId)?.blood_inventory || []}
+              onUpdated={fetchDeskData}
+            />
+          </section>
+
+          <section className="doctor-call-console" style={{ marginBottom: 0 }}>
+            <h2 style={{ margin: '0 0 14px', fontFamily: 'Manrope, sans-serif', fontSize: 19 }}>
+              Incoming Blood Requests ({bloodBookings.length})
+            </h2>
+            <div className="table-responsive">
+              <table className="user-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Blood Group</th>
+                    <th>Patient &amp; Address</th>
+                    <th>Contact Person</th>
+                    <th>Prescription</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {bloodBookings.map((b) => (
+                    <tr key={b.id}>
+                      <td>#{b.id}</td>
+                      <td>
+                        <span className="blood-group-chip available">
+                          <strong>{b.blood_group}</strong>
+                        </span>
+                      </td>
+                      <td>
+                        <strong>{b.patient_name}</strong>
+                        <small style={{ display: 'block', color: 'var(--muted)' }}>{b.patient_address}</small>
+                      </td>
+                      <td>
+                        <strong>{b.contact_person_name}</strong>
+                        <small style={{ display: 'block', color: 'var(--muted)' }}>{b.contact_person_phone}</small>
+                      </td>
+                      <td>
+                        <CopyLinkAction
+                          url={b.prescription_photo}
+                          fallbackApiPath={`/api/blood-banks/bookings/${b.id}/prescription`}
+                        />
+                      </td>
+                      <td>
+                        <span
+                          className={`status-pill ${
+                            b.status === 'APPROVED' || b.status === 'COMPLETED'
+                              ? 'online'
+                              : b.status === 'REJECTED'
+                              ? 'offline'
+                              : 'busy'
+                          }`}
+                        >
+                          {b.status}
+                        </span>
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          {b.status === 'PENDING' && (
+                            <button
+                              type="button"
+                              className="small-action-btn primary"
+                              disabled={isActionLoading}
+                              onClick={async () => {
+                                setIsActionLoading(true)
+                                try {
+                                  const token = getAuthToken()
+                                  await api.patch(
+                                    `/api/blood-banks/bookings/${b.id}/status`,
+                                    { status: 'APPROVED' },
+                                    { headers: token ? { Authorization: `Bearer ${token}` } : {} }
+                                  )
+                                  showToast(`Blood request #${b.id} approved`)
+                                  await fetchDeskData()
+                                } catch (err) {
+                                  setError(getApiError(err))
+                                } finally {
+                                  setIsActionLoading(false)
+                                }
+                              }}
+                            >
+                              Approve
+                            </button>
+                          )}
+                          {b.status !== 'COMPLETED' && b.status !== 'REJECTED' && (
+                            <button
+                              type="button"
+                              className="small-action-btn"
+                              disabled={isActionLoading}
+                              onClick={async () => {
+                                setIsActionLoading(true)
+                                try {
+                                  const token = getAuthToken()
+                                  await api.patch(
+                                    `/api/blood-banks/bookings/${b.id}/status`,
+                                    { status: 'COMPLETED' },
+                                    { headers: token ? { Authorization: `Bearer ${token}` } : {} }
+                                  )
+                                  showToast(`Blood request #${b.id} completed`)
+                                  await fetchDeskData()
+                                } catch (err) {
+                                  setError(getApiError(err))
+                                } finally {
+                                  setIsActionLoading(false)
+                                }
+                              }}
+                            >
+                              Complete
+                            </button>
+                          )}
+                          {b.status === 'PENDING' && (
+                            <button
+                              type="button"
+                              className="small-action-btn danger"
+                              disabled={isActionLoading}
+                              onClick={async () => {
+                                setIsActionLoading(true)
+                                try {
+                                  const token = getAuthToken()
+                                  await api.patch(
+                                    `/api/blood-banks/bookings/${b.id}/status`,
+                                    { status: 'REJECTED' },
+                                    { headers: token ? { Authorization: `Bearer ${token}` } : {} }
+                                  )
+                                  showToast(`Blood request #${b.id} rejected`)
+                                  await fetchDeskData()
+                                } catch (err) {
+                                  setError(getApiError(err))
+                                } finally {
+                                  setIsActionLoading(false)
+                                }
+                              }}
+                            >
+                              Reject
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {bloodBookings.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="empty-table-cell">
+                        No blood requests submitted for this hospital yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
         </div>
       )}
     </main>

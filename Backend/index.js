@@ -28,6 +28,8 @@ const routing=require('./routes/routing');
 const ambGpsRoutes=require('./routes/amb_gps.routes');
 const emeBookRoutes=require('./routes/eme_book.routes');
 const drvDispatchRoutes=require('./routes/drv_dispatch.routes');
+const bloodBankRoutes=require('./routes/blood_bank.routes');
+const { ensureBloodBankSchema } = require('./services/blood_bank.service');
 const { startDispatchScheduler } = require('./jobs/dispatchScheduler');
 
 //Middleware
@@ -40,8 +42,8 @@ app.use((req, res, next) => {
     }
     next();
 });
-app.use(express.json());
-app.use(express.urlencoded({extended:true}));
+app.use(express.json({ limit: '8mb' }));
+app.use(express.urlencoded({ extended: true, limit: '8mb' }));
 
 // Attach socket.io to request
 app.use((req, res, next) => {
@@ -65,6 +67,7 @@ app.use('/api',routing);
 app.use('/api/amb_gps',ambGpsRoutes);
 app.use('/api/eme_book',emeBookRoutes);
 app.use('/api/drv_dispatch',drvDispatchRoutes);
+app.use('/api/blood-banks',bloodBankRoutes);
 
 app.get('*', (req, res) => {
     if (req.path.startsWith('/api/')) {
@@ -105,6 +108,7 @@ process.on('unhandledRejection', (reason) => {
 const PORT = Number(process.env.PORT) || 8002;
 
 if (require.main === module) {
+  ensureBloodBankSchema().catch((err) => console.error('[BLOOD_BANK] Schema init error:', err.message));
   startDispatchScheduler(10000);
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`listening on 0.0.0.0:${PORT}`);

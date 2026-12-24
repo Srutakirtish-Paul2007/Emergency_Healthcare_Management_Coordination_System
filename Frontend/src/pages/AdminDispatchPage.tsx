@@ -14,6 +14,7 @@ import {
 } from 'react-icons/fi'
 import { Link } from 'react-router-dom'
 import { api, getApiError } from '../api/client'
+import { CopyLinkAction } from '../components/CopyLinkAction'
 import { getAuthToken } from '../context/authStorage'
 import { useSocket } from '../hooks/useSocket'
 
@@ -27,6 +28,7 @@ type PendingDriver = {
   license_expiry: string
   vehicle_type: string
   vehicle_reg_number: string
+  photo_url?: string | null
   verification_status: 'PENDING' | 'VERIFIED' | 'REJECTED'
   cancel_count: number
   linked_vehicle_number?: string | null
@@ -281,15 +283,28 @@ export function AdminDispatchPage() {
                       </small>
                     </td>
                     <td>
+                      {d.photo_url && (
+                        <div style={{ fontSize: 11.5, marginBottom: 6 }}>
+                          <strong>DRIVER PHOTO</strong>:{' '}
+                          <span className="url-preview-text">{d.photo_url}</span>
+                          <div style={{ marginTop: 4 }}>
+                            <CopyLinkAction url={d.photo_url} label="Copy Photo URL" />
+                          </div>
+                        </div>
+                      )}
                       {d.documents.length > 0 ? (
                         d.documents.map((doc) => (
-                          <div key={doc.id} style={{ fontSize: 11.5 }}>
-                            <FiFileText size={11} /> <strong>{doc.doc_type}</strong>: {doc.file_url}
+                          <div key={doc.id} style={{ fontSize: 11.5, marginBottom: 6 }}>
+                            <FiFileText size={11} /> <strong>{doc.doc_type}</strong>:{' '}
+                            <span className="url-preview-text">{doc.file_url}</span>
+                            <div style={{ marginTop: 4 }}>
+                              <CopyLinkAction url={doc.file_url} label="Copy Link" />
+                            </div>
                           </div>
                         ))
-                      ) : (
+                      ) : !d.photo_url ? (
                         <small style={{ color: 'var(--muted)' }}>No docs uploaded</small>
-                      )}
+                      ) : null}
                     </td>
                     <td>
                       <span

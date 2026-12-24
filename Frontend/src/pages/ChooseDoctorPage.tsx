@@ -77,7 +77,19 @@ export function ChooseDoctorPage() {
   const [doctorSearch, setDoctorSearch] = useState('')
   const [doctorStatusFilter, setDoctorStatusFilter] = useState<'all' | 'available'>('all')
 
-  // Booking confirmation modal state
+  // Booking confirmation modal & Self/Other patient state
+  const [bookingFor, setBookingFor] = useState<'self' | 'other'>('self')
+  const [otherPatient, setOtherPatient] = useState({
+    patient_name: '',
+    date_of_birth: '',
+    gender: 'male',
+    blood_group: '',
+    emergency_contact_name: user?.name || '',
+    emergency_contact_phone: '',
+    address: '',
+    allergies: '',
+    medical_conditions: '',
+  })
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [bookingConfirmed, setBookingConfirmed] = useState(false)
   const [isBookingSubmitting, setIsBookingSubmitting] = useState(false)
@@ -285,17 +297,51 @@ export function ChooseDoctorPage() {
   // Handler: Confirm Booking via WebSocket (with HTTP REST fallback)
   const handleConfirmBooking = async () => {
     if (!selectedHospital || !selectedDoctor) return
+
+    if (bookingFor === 'other') {
+      if (!otherPatient.patient_name.trim()) {
+        setBookingError('Please enter the patient full name before booking.')
+        return
+      }
+      if (!otherPatient.emergency_contact_phone.trim()) {
+        setBookingError('Please enter a contact phone number for this patient.')
+        return
+      }
+      if (!otherPatient.address.trim()) {
+        setBookingError('Please enter the patient address before booking.')
+        return
+      }
+    }
+
     setIsBookingSubmitting(true)
     setBookingError('')
 
     const hospitalId = selectedHospital.id
     const doctorId = selectedDoctor.id
-    const bookingPayload = {
-      hospital_id: hospitalId,
-      doctors_id: doctorId,
-      user_id: user?.id,
-      patient_name: user?.name,
-    }
+    const bookingPayload =
+      bookingFor === 'other'
+        ? {
+            hospital_id: hospitalId,
+            doctors_id: doctorId,
+            user_id: user?.id,
+            booking_for: 'other' as const,
+            patient_name: otherPatient.patient_name.trim(),
+            date_of_birth: otherPatient.date_of_birth || undefined,
+            gender: otherPatient.gender,
+            blood_group: otherPatient.blood_group || undefined,
+            emergency_contact_name: otherPatient.emergency_contact_name.trim() || user?.name || 'Family Contact',
+            emergency_contact_phone: otherPatient.emergency_contact_phone.trim(),
+            address: otherPatient.address.trim(),
+            allergies: otherPatient.allergies.trim() || undefined,
+            medical_conditions: otherPatient.medical_conditions.trim() || undefined,
+          }
+        : {
+            hospital_id: hospitalId,
+            doctors_id: doctorId,
+            user_id: user?.id,
+            booking_for: 'self' as const,
+            patient_name: user?.name,
+          }
 
     try {
       let bookedViaSocket = false
@@ -527,6 +573,131 @@ export function ChooseDoctorPage() {
           <span>{error}</span>
         </div>
       )}
+
+      {/* STEP 0: WHO IS THIS APPOINTMENT FOR? */}
+      <section className="form-panel" style={{ marginBottom: 22 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+          <div>
+            <div className="eyebrow" style={{ marginBottom: 4 }}>Step 1 · Appointment Patient</div>
+            <h2 style={{ margin: 0, fontSize: 18 }}>Who is this appointment for?</h2>
+            <p style={{ margin: '4px 0 0', color: 'var(--muted)', fontSize: 13 }}>
+              Choose whether you are booking for yourself or another person before confirming your appointment.
+            </p>
+          </div>
+          <div className="role-category-pills">
+            <button
+              type="button"
+              className={`category-pill ${bookingFor === 'self' ? 'active' : ''}`}
+              onClick={() => setBookingFor('self')}
+            >
+              Myself ({user?.name || 'My Account'})
+            </button>
+            <button
+              type="button"
+              className={`category-pill ${bookingFor === 'other' ? 'active' : ''}`}
+              onClick={() => setBookingFor('other')}
+            >
+              Someone Else (Other Person)
+            </button>
+          </div>
+        </div>
+
+        {bookingFor === 'other' && (
+          <div className="form-stack" style={{ marginTop: 18, paddingTop: 16, borderTop: '1px solid var(--line)' }}>
+            <div className="field-grid">
+              <div className="field">
+                <label htmlFor="other-patient-name">Patient Full Name *</label>
+                <input
+                  id="other-patient-name"
+                  type="text"
+                  placeholder="Full name of the person visiting the doctor"
+                  value={otherPatient.patient_name}
+                  onChange={(e) => setOtherPatient((p) => ({ ...p, patient_name: e.target.value }))}
+                  required
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="other-patient-dob">Date of Birth</label>
+                <input
+                  id="other-patient-dob"
+                  type="date"
+                  value={otherPatient.date_of_birth}
+                  onChange={(e) => setOtherPatient((p) => ({ ...p, date_of_birth: e.target.value }))}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="other-patient-gender">Gender *</label>
+                <select
+                  id="other-patient-gender"
+                  value={otherPatient.gender}
+                  onChange={(e) => setOtherPatient((p) => ({ ...p, gender: e.target.value }))}
+                >
+                  <option value="male">Male</option>
+                  <option value="female">Female</option>
+                  <option value="others">Other</option>
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor="other-patient-blood">Blood Group</label>
+                <select
+                  id="other-patient-blood"
+                  value={otherPatient.blood_group}
+                  onChange={(e) => setOtherPatient((p) => ({ ...p, blood_group: e.target.value }))}
+                >
+                  <option value="">Not specified</option>
+                  {['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'].map((bg) => (
+                    <option key={bg} value={bg}>{bg}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor="other-contact-name">Contact Person Name</label>
+                <input
+                  id="other-contact-name"
+                  type="text"
+                  placeholder="Family / guardian contact name"
+                  value={otherPatient.emergency_contact_name}
+                  onChange={(e) => setOtherPatient((p) => ({ ...p, emergency_contact_name: e.target.value }))}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="other-contact-phone">Contact Phone No *</label>
+                <input
+                  id="other-contact-phone"
+                  type="tel"
+                  placeholder="+91 9876543210"
+                  value={otherPatient.emergency_contact_phone}
+                  onChange={(e) => setOtherPatient((p) => ({ ...p, emergency_contact_phone: e.target.value }))}
+                  required
+                />
+              </div>
+            </div>
+            <div className="field-grid">
+              <div className="field">
+                <label htmlFor="other-patient-address">Patient Address *</label>
+                <input
+                  id="other-patient-address"
+                  type="text"
+                  placeholder="Street address, city"
+                  value={otherPatient.address}
+                  onChange={(e) => setOtherPatient((p) => ({ ...p, address: e.target.value }))}
+                  required
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="other-patient-conditions">Medical Conditions / Allergies</label>
+                <input
+                  id="other-patient-conditions"
+                  type="text"
+                  placeholder="Optional allergies or existing conditions"
+                  value={otherPatient.medical_conditions}
+                  onChange={(e) => setOtherPatient((p) => ({ ...p, medical_conditions: e.target.value }))}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
 
       {/* Loading Screen */}
       {isLoading && (
@@ -1016,11 +1187,95 @@ export function ChooseDoctorPage() {
 
               <div className="summary-block">
                 <span className="summary-label">4. Patient Registration</span>
-                <strong>{user?.name || 'Registered User'}</strong>
-                <small>Connecting to {selectedDoctor.doctors_name}</small>
-                <small>Account: {user?.role ? user.role.toUpperCase() : 'Active Patient'}</small>
+                <strong>
+                  {bookingFor === 'other'
+                    ? otherPatient.patient_name.trim() || 'Other Person (Details Required)'
+                    : user?.name || 'Registered User'}
+                </strong>
+                <small>
+                  {bookingFor === 'other'
+                    ? `Booking for Someone Else · ${otherPatient.gender.toUpperCase()}${otherPatient.blood_group ? ` · ${otherPatient.blood_group}` : ''}`
+                    : `Booking for Self · ${user?.role ? user.role.toUpperCase() : 'PATIENT'}`}
+                </small>
+                {bookingFor === 'other' && otherPatient.emergency_contact_phone && (
+                  <small>Contact: {otherPatient.emergency_contact_phone}</small>
+                )}
               </div>
             </div>
+
+            {!bookingConfirmed && (
+              <div style={{ marginBottom: 16 }}>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+                  <button
+                    type="button"
+                    className={`category-pill ${bookingFor === 'self' ? 'active' : ''}`}
+                    onClick={() => {
+                      setBookingFor('self')
+                      setBookingError('')
+                    }}
+                  >
+                    Booking for Myself
+                  </button>
+                  <button
+                    type="button"
+                    className={`category-pill ${bookingFor === 'other' ? 'active' : ''}`}
+                    onClick={() => {
+                      setBookingFor('other')
+                      setBookingError('')
+                    }}
+                  >
+                    Booking for Someone Else
+                  </button>
+                </div>
+
+                {bookingFor === 'other' && (
+                  <div className="field-grid">
+                    <div className="field">
+                      <label htmlFor="modal-other-name">Patient Name *</label>
+                      <input
+                        id="modal-other-name"
+                        type="text"
+                        placeholder="Patient full name"
+                        value={otherPatient.patient_name}
+                        onChange={(e) => setOtherPatient((p) => ({ ...p, patient_name: e.target.value }))}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="modal-other-phone">Contact Phone *</label>
+                      <input
+                        id="modal-other-phone"
+                        type="tel"
+                        placeholder="Contact phone number"
+                        value={otherPatient.emergency_contact_phone}
+                        onChange={(e) => setOtherPatient((p) => ({ ...p, emergency_contact_phone: e.target.value }))}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="modal-other-address">Patient Address *</label>
+                      <input
+                        id="modal-other-address"
+                        type="text"
+                        placeholder="Patient residential address"
+                        value={otherPatient.address}
+                        onChange={(e) => setOtherPatient((p) => ({ ...p, address: e.target.value }))}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="modal-other-gender">Gender</label>
+                      <select
+                        id="modal-other-gender"
+                        value={otherPatient.gender}
+                        onChange={(e) => setOtherPatient((p) => ({ ...p, gender: e.target.value }))}
+                      >
+                        <option value="male">Male</option>
+                        <option value="female">Female</option>
+                        <option value="others">Other</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {bookingError && (
               <div className="form-alert" role="alert" style={{ marginBottom: 18 }}>
@@ -1032,9 +1287,10 @@ export function ChooseDoctorPage() {
               <div className="confirmation-banner">
                 <FiCheck size={18} />
                 <div>
-                  <strong>Doctor Confirmed & Patient Registered!</strong>
+                  <strong>Doctor Confirmed &amp; Patient Registered!</strong>
                   <p>
-                    {selectedDoctor.doctors_name} at {selectedHospital.hospital_name} has been appointed for patient <strong>{user?.name}</strong>. The patient record is now connected with this doctor in the database!
+                    {selectedDoctor.doctors_name} at {selectedHospital.hospital_name} has been appointed for patient{' '}
+                    <strong>{bookingFor === 'other' ? otherPatient.patient_name : user?.name}</strong>. The patient record is now connected with this doctor in the database!
                   </p>
                 </div>
               </div>
@@ -1085,10 +1341,10 @@ export function ChooseDoctorPage() {
                     className="button"
                     onClick={() => {
                       setIsModalOpen(false)
-                      navigate('/patients/new')
+                      setBookingConfirmed(false)
                     }}
                   >
-                    Proceed to Patient Intake <FiArrowRight size={15} />
+                    Book Another Appointment
                   </button>
                 </>
               )}

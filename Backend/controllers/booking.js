@@ -1,16 +1,23 @@
 const { z } = require('zod');
 const db = require('../connection');
 const { broadcastDoctorBookingCount, broadcastDoctorQueueUpdated } = require('../socket');
+const { resolveBookingPatient } = require('../services/booking_patient');
 
 const opdBookingSchema = z.object({
     hospital_id: z.coerce.number().int().positive('Valid hospital_id is required'),
     doctors_id: z.coerce.number().int().positive('Valid doctors_id is required'),
     patient_id: z.coerce.number().int().positive().optional().nullable(),
     user_id: z.coerce.number().int().positive().optional().nullable(),
+    booking_for: z.enum(['self', 'other']).optional().default('self'),
     patient_name: z.string().trim().max(200).optional().nullable(),
+    date_of_birth: z.string().trim().optional().nullable(),
+    gender: z.string().trim().max(20).optional().nullable(),
     blood_group: z.string().trim().optional().nullable(),
     allergies: z.string().trim().optional().nullable(),
     medical_conditions: z.string().trim().optional().nullable(),
+    emergency_contact_name: z.string().trim().max(150).optional().nullable(),
+    emergency_contact_phone: z.string().trim().max(30).optional().nullable(),
+    address: z.string().trim().max(1000).optional().nullable(),
 });
 
 const booking = async (req, res) => {
@@ -20,10 +27,16 @@ const booking = async (req, res) => {
             doctors_id: req.params.doctors_id || req.body?.doctors_id || req.body?.doctor_id || req.query.doctors_id,
             patient_id: req.body?.patient_id || req.params?.patient_id || req.query?.patient_id || undefined,
             user_id: req.body?.user_id || req.user?.id || req.query?.user_id || undefined,
+            booking_for: req.body?.booking_for || undefined,
             patient_name: req.body?.patient_name || req.query?.patient_name || undefined,
+            date_of_birth: req.body?.date_of_birth || undefined,
+            gender: req.body?.gender || undefined,
             blood_group: req.body?.blood_group || undefined,
             allergies: req.body?.allergies || undefined,
             medical_conditions: req.body?.medical_conditions || undefined,
+            emergency_contact_name: req.body?.emergency_contact_name || undefined,
+            emergency_contact_phone: req.body?.emergency_contact_phone || undefined,
+            address: req.body?.address || undefined,
         };
 
         const parsed = opdBookingSchema.safeParse(rawInput);
@@ -39,11 +52,12 @@ const booking = async (req, res) => {
             doctors_id,
             patient_id,
             user_id,
-            patient_name,
-            blood_group,
-            allergies,
-            medical_conditions,
+            booking_for,
+            ...patientDetails
         } = parsed.data;
+        if (booking_for === 'other' && !String(patientDetails.patient_name || '').trim()) {
+            return res.status(400).json({ message: 'Patient name is required when booking for someone else' });
+        }
         console.log(`[BOOKING] Request received: hospital_id=${hospital_id}, doctors_id=${doctors_id}`);
 
         // Try to find doctor by id, user_id, or name
@@ -81,68 +95,14 @@ const booking = async (req, res) => {
 
         const updated = await db('doctors').where({ id: doctor.id }).select('id', 'doctors_name', 'hospital_id', 'no_of_patients_booked').first();
         // Connect/register patient with this doctor & hospital
-        let linkedPatient = null;
-        if (patient_id && !isNaN(Number(patient_id))) {
-            await db('patients')
-                .where({ id: Number(patient_id) })
-                .update({
-                    doctor_id: doctor.id,
-                    hospital_id: Number(hospital_id),
-                    doctor_name: doctor.doctors_name,
-                    queue_status: 'waiting',
-                    called_at: null,
-                    consultation_started_at: null,
-                    consultation_ended_at: null,
-                });
-            linkedPatient = await db('patients').where({ id: Number(patient_id) }).first();
-        } else if (user_id && !isNaN(Number(user_id))) {
-            // Find existing patient profile created by or belonging to this user
-            const existingPatient = await db('patients')
-                .where({ user_id: Number(user_id) })
-                .orWhere({ created_by: Number(user_id) })
-                .orderBy('id', 'desc')
-                .first();
-
-            if (existingPatient) {
-                await db('patients')
-                    .where({ id: existingPatient.id })
-                    .update({
-                        doctor_id: doctor.id,
-                        hospital_id: Number(hospital_id),
-                        doctor_name: doctor.doctors_name,
-                        queue_status: 'waiting',
-                        called_at: null,
-                        consultation_started_at: null,
-                        consultation_ended_at: null,
-                    });
-                linkedPatient = await db('patients').where({ id: existingPatient.id }).first();
-                console.log(`[BOOKING] Linked existing patient ${linkedPatient.patient_name} (ID: ${linkedPatient.id}) to doctor ${doctor.doctors_name}`);
-            } else {
-                // Auto-register patient using active user details
-                const userAcc = await db('users').where({ id: Number(user_id) }).first();
-                const [newPatient] = await db('patients')
-                    .insert({
-                        patient_name: patient_name || userAcc?.name || 'Registered Patient',
-                        user_id: Number(user_id),
-                        created_by: Number(user_id),
-                        date_of_birth: new Date('2000-01-01'),
-                        gender: 'others',
-                        blood_group: blood_group || null,
-                        allergies: allergies || null,
-                        medical_conditions: medical_conditions || null,
-                        emergency_contact_name: userAcc?.name || 'Self',
-                        emergency_contact_phone: userAcc?.phone_number || '0000000000',
-                        address: userAcc?.email ? `Account: ${userAcc.email}` : 'Self Registered',
-                        doctor_id: doctor.id,
-                        hospital_id: Number(hospital_id),
-                        doctor_name: doctor.doctors_name,
-                        queue_status: 'waiting',
-                    })
-                    .returning('*');
-                linkedPatient = newPatient;
-                console.log(`[BOOKING] Registered new patient ${linkedPatient.patient_name} (ID: ${linkedPatient.id}) to doctor ${doctor.doctors_name}`);
-            }
-        }
+        const linkedPatient = await resolveBookingPatient(db, {
+            doctor,
+            hospitalId: hospital_id,
+            patientId: patient_id,
+            userId: user_id,
+            bookingFor: booking_for,
+            patientDetails,
+        });
         console.log(`[BOOKING] Doctor ${updated.doctors_name} (ID: ${updated.id}) updated! no_of_patients_booked is now: ${updated.no_of_patients_booked}`);
 
         // Broadcast real-time booking count to all WebSocket clients

@@ -14,6 +14,7 @@ import {
 } from 'react-icons/fi'
 import { Link } from 'react-router-dom'
 import { api, getApiError } from '../api/client'
+import { CopyLinkAction } from '../components/CopyLinkAction'
 import { getAuthToken } from '../context/authStorage'
 
 type DriverProfile = {
@@ -332,12 +333,26 @@ export function DriverOnboardingPage() {
           )}
 
           <div className="dossier-sections">
+            {profile?.photo_url && (
+              <div className="dossier-item">
+                <div className="item-title">DRIVER PHOTO</div>
+                <p style={{ wordBreak: 'break-all', fontSize: 12.5 }}>
+                  {profile.photo_url}
+                </p>
+                <div style={{ marginTop: 6 }}>
+                  <CopyLinkAction url={profile.photo_url} label="Copy Photo URL" />
+                </div>
+              </div>
+            )}
             {documents.map((doc) => (
               <div key={doc.id} className="dossier-item">
                 <div className="item-title">{doc.doc_type}</div>
                 <p style={{ wordBreak: 'break-all', fontSize: 12.5 }}>
                   {doc.file_url} · <small>{new Date(doc.uploaded_at).toLocaleString()}</small>
                 </p>
+                <div style={{ marginTop: 6 }}>
+                  <CopyLinkAction url={doc.file_url} label="Copy Link" />
+                </div>
               </div>
             ))}
           </div>

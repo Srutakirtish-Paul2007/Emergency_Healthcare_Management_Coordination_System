@@ -33,6 +33,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                 <NavLink to="/admin">Admin Hub</NavLink>
                 <NavLink to="/admin/dispatch">Driver Dispatch</NavLink>
                 <NavLink to="/ipd-desk">IPD & Emergencies</NavLink>
+                <NavLink to="/blood-banks">Blood Bank</NavLink>
                 <NavLink to="/manage-users">User Directory</NavLink>
               </>
             )}
@@ -41,7 +42,6 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
               <>
                 <NavLink to="/doctor-dashboard">Doctor Queue</NavLink>
                 <NavLink to="/ipd-desk">IPD Admissions</NavLink>
-                <NavLink to="/patients/new">New Intake</NavLink>
               </>
             )}
 
@@ -55,7 +55,6 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
             {(role === 'hospital' || role === 'hospital_admin' || role === 'ipd_desk') && (
               <>
                 <NavLink to="/ipd-desk">IPD & Emergency Desk</NavLink>
-                <NavLink to="/patients/new">Patient Intake</NavLink>
                 <NavLink to="/admin?tab=hospitals">Hospital Admin</NavLink>
               </>
             )}
@@ -63,8 +62,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
             {(role === 'user' || role === 'patient') && (
               <>
                 <NavLink to="/emergency">Emergency / Ambulance</NavLink>
-                <NavLink to="/patients/new">Patient Profile</NavLink>
                 <NavLink to="/choose-doctor">Find Doctor</NavLink>
+                <NavLink to="/blood-banks">Blood Bank</NavLink>
               </>
             )}
           </nav>
