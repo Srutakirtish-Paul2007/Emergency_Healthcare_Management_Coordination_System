@@ -3008,6 +3008,47 @@
   color: #991b1b;
 }
 
+.blood-group-chip.limited {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #92400e;
+  cursor: pointer;
+}
+
+.blood-group-chip.few-left {
+  background: #fff7ed;
+  border-color: #fed7aa;
+  color: #9a3412;
+  cursor: pointer;
+}
+
+.blood-stock-card.is-limited {
+  border-color: #fcd34d;
+  background: #fffbeb;
+}
+
+.blood-price-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  color: #166534;
+  font-size: 13px;
+}
+
+.admin-blood-form-item-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
 .blood-empty-note {
   font-size: 12px;
   color: var(--muted);
@@ -3043,6 +3084,14 @@
   border-radius: 6px;
   border: 1px solid var(--line);
   display: block;
+}
+
+.blood-manager-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 
 .blood-stock-grid {

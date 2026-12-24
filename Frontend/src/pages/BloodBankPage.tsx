@@ -13,22 +13,19 @@ import {
   FiSearch,
   FiUpload,
   FiUser,
+  FiX,
 } from 'react-icons/fi'
 import { Link } from 'react-router-dom'
 import { api, getApiError } from '../api/client'
+import {
+  ALL_BLOOD_GROUPS,
+  BLOOD_STATUS_META,
+  normalizeBloodStatus,
+  type BloodInventoryItem,
+} from '../components/BloodInventoryManager'
 import { CopyLinkAction } from '../components/CopyLinkAction'
 import { getAuthToken } from '../context/authStorage'
 import { useAuth } from '../hooks/useAuth'
-
-const BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'] as const
-
-type BloodInventoryRow = {
-  id?: number
-  hospital_id: number
-  blood_group: string
-  status: 'AVAILABLE' | 'OUT_OF_STOCK'
-  units_available: number
-}
 
 type BloodCentre = {
   id: number
@@ -37,7 +34,8 @@ type BloodCentre = {
   city: string
   phone_no: string
   has_emergency_unit: boolean
-  blood_inventory: BloodInventoryRow[]
+  is_blood_bank: boolean
+  blood_inventory: BloodInventoryItem[]
 }
 
 type BloodBookingRecord = {
@@ -69,9 +67,11 @@ export function BloodBankPage() {
   const [searchQuery, setSearchQuery] = useState('')
   const [bloodGroupFilter, setBloodGroupFilter] = useState<string>('ALL')
 
-  // Booking form fields
-  const [selectedHospitalId, setSelectedHospitalId] = useState<string>('')
-  const [bloodGroup, setBloodGroup] = useState<string>('O+')
+  // Selected hospital centre (form is only shown when a centre is selected)
+  const [selectedCentre, setSelectedCentre] = useState<BloodCentre | null>(null)
+  const [bloodGroup, setBloodGroup] = useState<string>('')
+  const [confirmBloodGroup, setConfirmBloodGroup] = useState<string>('')
+  const [isBloodGroupConfirmed, setIsBloodGroupConfirmed] = useState(false)
   const [patientName, setPatientName] = useState('')
   const [contactPersonName, setContactPersonName] = useState(user?.name || '')
   const [contactPersonPhone, setContactPersonPhone] = useState('')
@@ -93,7 +93,7 @@ export function BloodBankPage() {
       if (centresRes.status === 'fulfilled') {
         const list = centresRes.value.data.centres || []
         setCentres(list)
-        setSelectedHospitalId((prev) => prev || (list[0] ? String(list[0].id) : ''))
+        setSelectedCentre((prev) => (prev ? list.find((c) => c.id === prev.id) || null : null))
       }
       if (bookingsRes.status === 'fulfilled') {
         setMyBookings(bookingsRes.value.data.bookings || [])
@@ -114,10 +114,10 @@ export function BloodBankPage() {
     const q = searchQuery.trim().toLowerCase()
     return centres.filter((c) => {
       if (bloodGroupFilter !== 'ALL') {
-        const hasAvail = c.blood_inventory.some(
-          (b) => b.blood_group === bloodGroupFilter && b.status === 'AVAILABLE'
+        const hasStock = c.blood_inventory.some(
+          (b) => b.blood_group === bloodGroupFilter && normalizeBloodStatus(b.status) !== 'EMPTY'
         )
-        if (!hasAvail) return false
+        if (!hasStock) return false
       }
       if (!q) return true
       return (
@@ -130,13 +130,14 @@ export function BloodBankPage() {
   }, [centres, searchQuery, bloodGroupFilter])
 
   const handleSelectCentre = (centre: BloodCentre, preferredGroup?: string) => {
-    setSelectedHospitalId(String(centre.id))
-    if (preferredGroup) {
-      setBloodGroup(preferredGroup)
-    } else {
-      const firstAvail = centre.blood_inventory.find((b) => b.status === 'AVAILABLE')
-      if (firstAvail) setBloodGroup(firstAvail.blood_group)
-    }
+    const nonEmptyGroups = centre.blood_inventory.filter(
+      (b) => normalizeBloodStatus(b.status) !== 'EMPTY'
+    )
+    const defaultGroup = preferredGroup || nonEmptyGroups[0]?.blood_group || ''
+    setSelectedCentre(centre)
+    setBloodGroup(defaultGroup)
+    setConfirmBloodGroup('')
+    setIsBloodGroupConfirmed(false)
     setSuccess('')
     setError('')
   }
@@ -164,8 +165,16 @@ export function BloodBankPage() {
     setError('')
     setSuccess('')
 
-    if (!selectedHospitalId) {
-      setError('Please select a blood donation centre.')
+    if (!selectedCentre) {
+      setError('Please select a blood donation hospital first.')
+      return
+    }
+    if (!bloodGroup) {
+      setError('Please select an available blood group at this hospital.')
+      return
+    }
+    if (confirmBloodGroup !== bloodGroup || !isBloodGroupConfirmed) {
+      setError('Please re-select and confirm the required blood group before submitting.')
       return
     }
     if (!prescriptionPhoto.trim()) {
@@ -180,8 +189,9 @@ export function BloodBankPage() {
       const { data } = await api.post<{ message?: string }>(
         '/api/blood-banks/bookings',
         {
-          hospital_id: Number(selectedHospitalId),
+          hospital_id: selectedCentre.id,
           blood_group: bloodGroup,
+          confirm_blood_group: confirmBloodGroup,
           patient_name: patientName,
           contact_person_name: contactPersonName,
           contact_person_phone: contactPersonPhone,
@@ -197,6 +207,8 @@ export function BloodBankPage() {
       setPatientAddress('')
       setPrescriptionPhoto('')
       setPrescriptionFileName('')
+      setConfirmBloodGroup('')
+      setIsBloodGroupConfirmed(false)
       await loadData()
     } catch (err) {
       setError(getApiError(err))
@@ -204,6 +216,12 @@ export function BloodBankPage() {
       setIsSubmitting(false)
     }
   }
+
+  const selectableGroupsForCentre = selectedCentre
+    ? selectedCentre.blood_inventory.filter((b) => normalizeBloodStatus(b.status) !== 'EMPTY')
+    : []
+
+  const selectedGroupEntry = selectedCentre?.blood_inventory.find((b) => b.blood_group === bloodGroup)
 
   return (
     <main className="app-main">
@@ -213,10 +231,10 @@ export function BloodBankPage() {
 
       <div className="doctor-dashboard-header">
         <div>
-          <div className="eyebrow">Blood Bank & Donation Network</div>
-          <h1>Blood Donation Centres & Booking</h1>
+          <div className="eyebrow">Blood Bank &amp; Donation Network</div>
+          <h1>Blood Donation Centres &amp; Booking</h1>
           <p>
-            Browse verified hospital blood centres, check live available blood groups and contact numbers, and submit a blood request with a doctor&apos;s prescription.
+            Select a blood donating hospital below to view blood groups, stock status, price per litre (₹ / L), contact numbers, and open the booking form.
           </p>
         </div>
 
@@ -252,7 +270,7 @@ export function BloodBankPage() {
               </span>
               <div>
                 <h2>Blood Donation Centres ({filteredCentres.length})</h2>
-                <p>Click a centre or available blood group badge to pre-fill the booking form.</p>
+                <p>Click a hospital or blood group badge to fill the blood donation request form.</p>
               </div>
             </div>
           </div>
@@ -262,22 +280,22 @@ export function BloodBankPage() {
               <FiSearch size={16} />
               <input
                 type="text"
-                placeholder="Search centre name, city, address, or phone..."
+                placeholder="Search hospital name, city, address, or phone..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
             </div>
 
             <select
-              aria-label="Filter by available blood group"
+              aria-label="Filter by blood group"
               className="doctor-profile-select"
               value={bloodGroupFilter}
               onChange={(e) => setBloodGroupFilter(e.target.value)}
             >
               <option value="ALL">All Blood Groups</option>
-              {BLOOD_GROUPS.map((bg) => (
+              {ALL_BLOOD_GROUPS.map((bg) => (
                 <option key={bg} value={bg}>
-                  Available: {bg}
+                  In Stock: {bg}
                 </option>
               ))}
             </select>
@@ -285,9 +303,10 @@ export function BloodBankPage() {
 
           <div className="blood-centres-list">
             {filteredCentres.map((centre) => {
-              const isSelected = String(centre.id) === selectedHospitalId
-              const availableGroups = centre.blood_inventory.filter((b) => b.status === 'AVAILABLE')
-              const outOfStockGroups = centre.blood_inventory.filter((b) => b.status === 'OUT_OF_STOCK')
+              const isSelected = selectedCentre?.id === centre.id
+              const hasNonEmpty = centre.blood_inventory.some(
+                (b) => normalizeBloodStatus(b.status) !== 'EMPTY'
+              )
 
               return (
                 <div
@@ -314,36 +333,43 @@ export function BloodBankPage() {
                     <button
                       type="button"
                       className={`button button-small ${isSelected ? '' : 'button-secondary'}`}
+                      disabled={!hasNonEmpty}
                       onClick={() => handleSelectCentre(centre)}
                     >
-                      {isSelected ? 'Selected' : 'Select Centre'}
+                      {isSelected ? 'Selected' : hasNonEmpty ? 'Select Hospital' : 'All Empty'}
                     </button>
                   </div>
 
                   <div className="blood-badges-wrap">
-                    {availableGroups.map((b) => (
-                      <button
-                        key={b.blood_group}
-                        type="button"
-                        className="blood-group-chip available"
-                        onClick={() => handleSelectCentre(centre, b.blood_group)}
-                        title={`Select ${b.blood_group} at ${centre.hospital_name}`}
-                      >
-                        <strong>{b.blood_group}</strong>
-                        <span>
-                          Available{b.units_available > 0 ? ` (${b.units_available}u)` : ''}
+                    {centre.blood_inventory.map((b) => {
+                      const st = normalizeBloodStatus(b.status)
+                      const meta = BLOOD_STATUS_META[st]
+                      const isEmpty = st === 'EMPTY'
+                      const priceLabel = `₹${Number(b.price_per_litre || 0).toLocaleString('en-IN')}/L`
+
+                      return isEmpty ? (
+                        <span key={b.blood_group} className={`blood-group-chip ${meta.chipClass}`}>
+                          <strong>{b.blood_group}</strong>
+                          <span>{meta.label}</span>
+                          <span>· {priceLabel}</span>
                         </span>
-                      </button>
-                    ))}
-                    {outOfStockGroups.map((b) => (
-                      <span key={b.blood_group} className="blood-group-chip out-of-stock">
-                        <strong>{b.blood_group}</strong>
-                        <span>Out of Stock</span>
-                      </span>
-                    ))}
+                      ) : (
+                        <button
+                          key={b.blood_group}
+                          type="button"
+                          className={`blood-group-chip ${meta.chipClass}`}
+                          onClick={() => handleSelectCentre(centre, b.blood_group)}
+                          title={`Book ${b.blood_group} (${meta.label}) at ${centre.hospital_name} — ${priceLabel}`}
+                        >
+                          <strong>{b.blood_group}</strong>
+                          <span>{meta.label}</span>
+                          <span>· {priceLabel}</span>
+                        </button>
+                      )
+                    })}
                     {centre.blood_inventory.length === 0 && (
                       <span className="blood-empty-note">
-                        Blood group inventory not updated yet — call {centre.phone_no} or submit a request.
+                        No blood groups configured for this centre yet.
                       </span>
                     )}
                   </div>
@@ -352,177 +378,252 @@ export function BloodBankPage() {
             })}
 
             {!isLoading && filteredCentres.length === 0 && (
-              <p className="no-records-note">No matching blood donation centres found.</p>
+              <p className="no-records-note">
+                No blood donation centres are available right now. Ask an Admin to mark blood-donating hospitals and add blood groups.
+              </p>
             )}
           </div>
         </section>
 
-        {/* RIGHT: BLOOD BOOKING FORM */}
+        {/* RIGHT: CONDITIONAL BLOOD BOOKING FORM (SHOWN ONLY WHEN HOSPITAL IS SELECTED) */}
         <aside className="form-panel">
-          <div className="form-heading">
-            <span className="feature-icon" style={{ background: '#fee2e2', color: '#dc2626' }}>
-              <FiFileText size={19} />
-            </span>
-            <span>
-              <h2>Book Blood Requirement</h2>
-              <p>Provide patient, contact person, and doctor&apos;s prescription photo.</p>
-            </span>
-          </div>
-
-          <form className="form-stack" onSubmit={handleSubmitBooking}>
-            <div className="field-grid">
-              <div className="field">
-                <label htmlFor="blood-centre-select">Blood Donation Centre *</label>
-                <select
-                  id="blood-centre-select"
-                  required
-                  value={selectedHospitalId}
-                  onChange={(e) => setSelectedHospitalId(e.target.value)}
+          {!selectedCentre ? (
+            <div className="empty-state-box" style={{ minHeight: 280 }}>
+              <FiDroplet size={32} style={{ color: '#dc2626' }} />
+              <h3 style={{ margin: '10px 0 6px' }}>Select a Blood Donation Hospital</h3>
+              <p style={{ margin: 0, color: 'var(--muted)', fontSize: 13.5 }}>
+                Choose a blood donating hospital (or click an available blood group badge) from the list on the left to open the blood donation booking form.
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="form-heading" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+                  <span className="feature-icon" style={{ background: '#fee2e2', color: '#dc2626' }}>
+                    <FiFileText size={19} />
+                  </span>
+                  <span>
+                    <h2>Book Blood from {selectedCentre.hospital_name}</h2>
+                    <p>
+                      {selectedCentre.city} · Contact:{' '}
+                      <a href={`tel:${selectedCentre.phone_no}`} className="phone-link">
+                        {selectedCentre.phone_no}
+                      </a>
+                    </p>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="button-sync-small"
+                  onClick={() => setSelectedCentre(null)}
+                  title="Close booking form"
                 >
-                  <option value="" disabled>
-                    Select a centre
-                  </option>
-                  {centres.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.hospital_name} ({c.city}) — {c.phone_no}
-                    </option>
-                  ))}
-                </select>
+                  <FiX size={13} /> Change
+                </button>
               </div>
 
-              <div className="field">
-                <label htmlFor="blood-group-select">Required Blood Group *</label>
-                <select
-                  id="blood-group-select"
-                  required
-                  value={bloodGroup}
-                  onChange={(e) => setBloodGroup(e.target.value)}
-                >
-                  {BLOOD_GROUPS.map((bg) => (
-                    <option key={bg} value={bg}>
-                      {bg}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="field">
-              <label htmlFor="blood-patient-name">Patient Name *</label>
-              <input
-                id="blood-patient-name"
-                type="text"
-                required
-                maxLength={200}
-                placeholder="Full name of the patient receiving blood"
-                value={patientName}
-                onChange={(e) => setPatientName(e.target.value)}
-              />
-            </div>
-
-            <div className="field-grid">
-              <div className="field">
-                <label htmlFor="blood-contact-name">Contact Person Name *</label>
-                <input
-                  id="blood-contact-name"
-                  type="text"
-                  required
-                  maxLength={150}
-                  placeholder="Attendant / family contact name"
-                  value={contactPersonName}
-                  onChange={(e) => setContactPersonName(e.target.value)}
-                />
-              </div>
-
-              <div className="field">
-                <label htmlFor="blood-contact-phone">Contact Person Phone No *</label>
-                <input
-                  id="blood-contact-phone"
-                  type="tel"
-                  required
-                  maxLength={30}
-                  placeholder="+91 9876543210"
-                  value={contactPersonPhone}
-                  onChange={(e) => setContactPersonPhone(e.target.value)}
-                />
-              </div>
-            </div>
-
-            <div className="field">
-              <label htmlFor="blood-patient-address">Patient Address *</label>
-              <textarea
-                id="blood-patient-address"
-                required
-                maxLength={1000}
-                placeholder="Full residential or ward/hospital address"
-                value={patientAddress}
-                onChange={(e) => setPatientAddress(e.target.value)}
-              />
-            </div>
-
-            <div className="field">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                <label htmlFor="blood-prescription-input" style={{ margin: 0 }}>
-                  Doctor&apos;s Prescription Photo *
-                </label>
-                <span style={{ display: 'inline-flex', gap: 6 }}>
-                  <button
-                    type="button"
-                    className={`button-sync-small ${prescriptionInputMode === 'upload' ? 'active-mode' : ''}`}
-                    onClick={() => setPrescriptionInputMode('upload')}
-                  >
-                    <FiUpload size={12} /> Upload File
-                  </button>
-                  <button
-                    type="button"
-                    className={`button-sync-small ${prescriptionInputMode === 'url' ? 'active-mode' : ''}`}
-                    onClick={() => setPrescriptionInputMode('url')}
-                  >
-                    Paste URL
-                  </button>
-                </span>
-              </div>
-
-              {prescriptionInputMode === 'upload' ? (
-                <div className="prescription-upload-box">
-                  <input
-                    id="blood-prescription-input"
-                    type="file"
-                    accept="image/*,.pdf"
-                    onChange={handlePrescriptionFileChange}
-                  />
-                  {prescriptionFileName && (
-                    <small style={{ color: 'var(--teal-dark)', fontWeight: 700 }}>
-                      Selected: {prescriptionFileName}
-                    </small>
-                  )}
+              {selectableGroupsForCentre.length === 0 ? (
+                <div className="form-alert" role="alert" style={{ marginTop: 14 }}>
+                  <FiAlertCircle size={16} /> All blood groups at {selectedCentre.hospital_name} are currently Empty. Please select another hospital.
                 </div>
               ) : (
-                <input
-                  id="blood-prescription-input"
-                  type="url"
-                  placeholder="https://example.com/prescription.jpg"
-                  value={prescriptionPhoto.startsWith('data:') ? '' : prescriptionPhoto}
-                  onChange={(e) => {
-                    setPrescriptionFileName('')
-                    setPrescriptionPhoto(e.target.value)
-                  }}
-                />
-              )}
+                <form className="form-stack" onSubmit={handleSubmitBooking}>
+                  <div className="field-grid">
+                    <div className="field">
+                      <label htmlFor="blood-group-select">Required Blood Group *</label>
+                      <select
+                        id="blood-group-select"
+                        required
+                        value={bloodGroup}
+                        onChange={(e) => {
+                          setBloodGroup(e.target.value)
+                          setIsBloodGroupConfirmed(false)
+                        }}
+                      >
+                        <option value="" disabled>
+                          Select blood group
+                        </option>
+                        {selectableGroupsForCentre.map((b) => {
+                          const meta = BLOOD_STATUS_META[normalizeBloodStatus(b.status)]
+                          return (
+                            <option key={b.blood_group} value={b.blood_group}>
+                              {b.blood_group} — {meta.label} (₹{Number(b.price_per_litre || 0).toLocaleString('en-IN')}/L)
+                            </option>
+                          )
+                        })}
+                      </select>
+                    </div>
 
-              {prescriptionPhoto && prescriptionPhoto.startsWith('data:image/') && (
-                <div className="prescription-preview-wrap">
-                  <img src={prescriptionPhoto} alt="Prescription preview" className="prescription-thumb" />
-                </div>
-              )}
-            </div>
+                    <div className="field">
+                      <label htmlFor="blood-group-confirm-select">Confirm Blood Group *</label>
+                      <select
+                        id="blood-group-confirm-select"
+                        required
+                        value={confirmBloodGroup}
+                        onChange={(e) => setConfirmBloodGroup(e.target.value)}
+                      >
+                        <option value="" disabled>
+                          Re-select to confirm
+                        </option>
+                        {selectableGroupsForCentre.map((b) => (
+                          <option key={b.blood_group} value={b.blood_group}>
+                            {b.blood_group}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
 
-            <div className="form-actions">
-              <button className="button" type="submit" disabled={isSubmitting}>
-                {isSubmitting ? 'Submitting Request...' : 'Submit Blood Request'}
-              </button>
-            </div>
-          </form>
+                  {selectedGroupEntry && (
+                    <div className="blood-price-banner">
+                      <span>
+                        Selected: <strong>{selectedGroupEntry.blood_group}</strong> (
+                        {BLOOD_STATUS_META[normalizeBloodStatus(selectedGroupEntry.status)].label})
+                      </span>
+                      <strong>
+                        ₹{Number(selectedGroupEntry.price_per_litre || 0).toLocaleString('en-IN')} / Litre
+                      </strong>
+                    </div>
+                  )}
+
+                  {confirmBloodGroup && bloodGroup && confirmBloodGroup !== bloodGroup && (
+                    <div className="form-alert" role="alert">
+                      <FiAlertCircle size={15} /> Blood group confirmation does not match {bloodGroup}.
+                    </div>
+                  )}
+
+                  <div className="check-row">
+                    <input
+                      id="blood-group-confirm-check"
+                      type="checkbox"
+                      checked={isBloodGroupConfirmed}
+                      onChange={(e) => setIsBloodGroupConfirmed(e.target.checked)}
+                      required
+                    />
+                    <label htmlFor="blood-group-confirm-check">
+                      I confirm the patient requires blood group <strong>{bloodGroup || 'selected'}</strong> as per the doctor&apos;s prescription *
+                    </label>
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="blood-patient-name">Patient Name *</label>
+                    <input
+                      id="blood-patient-name"
+                      type="text"
+                      required
+                      maxLength={200}
+                      placeholder="Full name of the patient receiving blood"
+                      value={patientName}
+                      onChange={(e) => setPatientName(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="field-grid">
+                    <div className="field">
+                      <label htmlFor="blood-contact-name">Contact Person Name *</label>
+                      <input
+                        id="blood-contact-name"
+                        type="text"
+                        required
+                        maxLength={150}
+                        placeholder="Attendant / family contact name"
+                        value={contactPersonName}
+                        onChange={(e) => setContactPersonName(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="field">
+                      <label htmlFor="blood-contact-phone">Contact Person Phone No *</label>
+                      <input
+                        id="blood-contact-phone"
+                        type="tel"
+                        required
+                        maxLength={30}
+                        placeholder="+91 9876543210"
+                        value={contactPersonPhone}
+                        onChange={(e) => setContactPersonPhone(e.target.value)}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="blood-patient-address">Patient Address *</label>
+                    <textarea
+                      id="blood-patient-address"
+                      required
+                      maxLength={1000}
+                      placeholder="Full residential or ward/hospital address"
+                      value={patientAddress}
+                      onChange={(e) => setPatientAddress(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="field">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                      <label htmlFor="blood-prescription-input" style={{ margin: 0 }}>
+                        Doctor&apos;s Prescription Photo *
+                      </label>
+                      <span style={{ display: 'inline-flex', gap: 6 }}>
+                        <button
+                          type="button"
+                          className={`button-sync-small ${prescriptionInputMode === 'upload' ? 'active-mode' : ''}`}
+                          onClick={() => setPrescriptionInputMode('upload')}
+                        >
+                          <FiUpload size={12} /> Upload File
+                        </button>
+                        <button
+                          type="button"
+                          className={`button-sync-small ${prescriptionInputMode === 'url' ? 'active-mode' : ''}`}
+                          onClick={() => setPrescriptionInputMode('url')}
+                        >
+                          Paste URL
+                        </button>
+                      </span>
+                    </div>
+
+                    {prescriptionInputMode === 'upload' ? (
+                      <div className="prescription-upload-box">
+                        <input
+                          id="blood-prescription-input"
+                          type="file"
+                          accept="image/*,.pdf"
+                          onChange={handlePrescriptionFileChange}
+                        />
+                        {prescriptionFileName && (
+                          <small style={{ color: 'var(--teal-dark)', fontWeight: 700 }}>
+                            Selected: {prescriptionFileName}
+                          </small>
+                        )}
+                      </div>
+                    ) : (
+                      <input
+                        id="blood-prescription-input"
+                        type="url"
+                        placeholder="https://example.com/prescription.jpg"
+                        value={prescriptionPhoto.startsWith('data:') ? '' : prescriptionPhoto}
+                        onChange={(e) => {
+                          setPrescriptionFileName('')
+                          setPrescriptionPhoto(e.target.value)
+                        }}
+                      />
+                    )}
+
+                    {prescriptionPhoto && prescriptionPhoto.startsWith('data:image/') && (
+                      <div className="prescription-preview-wrap">
+                        <img src={prescriptionPhoto} alt="Prescription preview" className="prescription-thumb" />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="form-actions">
+                    <button className="button" type="submit" disabled={isSubmitting}>
+                      {isSubmitting ? 'Submitting Request...' : 'Confirm & Submit Blood Request'}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </>
+          )}
         </aside>
       </div>
 
@@ -543,9 +644,9 @@ export function BloodBankPage() {
             <thead>
               <tr>
                 <th>ID</th>
-                <th>Donation Centre & Phone</th>
+                <th>Donation Centre &amp; Phone</th>
                 <th>Blood Group</th>
-                <th>Patient & Address</th>
+                <th>Patient &amp; Address</th>
                 <th>Contact Person</th>
                 <th>Prescription</th>
                 <th>Status</th>

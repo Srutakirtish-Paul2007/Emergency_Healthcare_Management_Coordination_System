@@ -27,6 +27,7 @@ type HospitalItem = {
   hospital_name: string
   city: string
   address: string
+  is_blood_bank?: boolean
   blood_inventory?: BloodInventoryItem[]
 }
 
@@ -784,8 +785,10 @@ export function HospitalIpdDeskPage() {
         <div className="form-stack">
           <section className="doctor-call-console" style={{ marginBottom: 0 }}>
             <BloodInventoryManager
+              mode="hospital"
               hospitalId={selectedHospitalId}
               hospitalName={hospitals.find((h) => h.id === selectedHospitalId)?.hospital_name}
+              isBloodBank={Boolean(hospitals.find((h) => h.id === selectedHospitalId)?.is_blood_bank)}
               inventory={hospitals.find((h) => h.id === selectedHospitalId)?.blood_inventory || []}
               onUpdated={fetchDeskData}
             />

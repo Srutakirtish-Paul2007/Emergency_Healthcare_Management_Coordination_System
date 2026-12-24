@@ -59,6 +59,7 @@ type HospitalRecord = {
   icu_beds_available: number
   has_emergency_unit: boolean
   is_active: boolean
+  is_blood_bank?: boolean
   blood_inventory?: BloodInventoryItem[]
 }
 
@@ -144,7 +145,8 @@ type HospitalForm = {
   icu_beds_available: number
   has_emergency_unit: boolean
   is_active: boolean
-  blood_groups: Record<string, 'NONE' | 'AVAILABLE' | 'OUT_OF_STOCK'>
+  is_blood_bank: boolean
+  blood_groups: Record<string, { enabled: boolean; price_per_litre: string }>
 }
 
 type DoctorForm = {
@@ -166,9 +168,8 @@ type AmbulanceForm = {
   current_longitude: string
 }
 
-const initialBloodGroupSelection: Record<string, 'NONE' | 'AVAILABLE' | 'OUT_OF_STOCK'> = Object.fromEntries(
-  ALL_BLOOD_GROUPS.map((bg) => [bg, 'NONE'])
-)
+const initialBloodGroupSelection: Record<string, { enabled: boolean; price_per_litre: string }> =
+  Object.fromEntries(ALL_BLOOD_GROUPS.map((bg) => [bg, { enabled: false, price_per_litre: '1200' }]))
 
 const initialHospital: HospitalForm = {
   hospital_name: '',
@@ -182,6 +183,7 @@ const initialHospital: HospitalForm = {
   icu_beds_available: 8,
   has_emergency_unit: true,
   is_active: true,
+  is_blood_bank: false,
   blood_groups: initialBloodGroupSelection,
 }
 
@@ -387,13 +389,17 @@ export function AdminPortalPage() {
         icu_beds_available: Number(hospitalForm.icu_beds_available) || 0,
         has_emergency_unit: Boolean(hospitalForm.has_emergency_unit),
         is_active: Boolean(hospitalForm.is_active),
-        blood_groups: Object.entries(hospitalForm.blood_groups)
-          .filter(([, status]) => status !== 'NONE')
-          .map(([blood_group, status]) => ({
-            blood_group,
-            status,
-            units_available: status === 'AVAILABLE' ? 5 : 0,
-          })),
+        is_blood_bank: Boolean(hospitalForm.is_blood_bank),
+        blood_groups: hospitalForm.is_blood_bank
+          ? Object.entries(hospitalForm.blood_groups)
+              .filter(([, cfg]) => cfg.enabled)
+              .map(([blood_group, cfg]) => ({
+                blood_group,
+                status: 'AVAILABLE',
+                units_available: 1,
+                price_per_litre: Math.max(0, Number(cfg.price_per_litre) || 0),
+              }))
+          : [],
       }
 
       const { data } = await api.post<{ message?: string }>('/api/admin/hospital_update', payload, {
@@ -827,32 +833,66 @@ export function AdminPortalPage() {
                 </div>
 
                 <div className="form-section-title">
-                  <FiDroplet size={16} /> Blood Bank Availability Setup
+                  <FiDroplet size={16} /> Blood Donating Type Hospital
                 </div>
-                <div className="admin-blood-form-grid">
-                  {ALL_BLOOD_GROUPS.map((bg) => (
-                    <div key={bg} className="admin-blood-form-item">
-                      <strong>{bg}</strong>
-                      <select
-                        aria-label={`Blood group ${bg} availability`}
-                        value={hospitalForm.blood_groups[bg] || 'NONE'}
-                        onChange={(e) =>
-                          setHospitalForm((prev) => ({
-                            ...prev,
-                            blood_groups: {
-                              ...prev.blood_groups,
-                              [bg]: e.target.value as 'NONE' | 'AVAILABLE' | 'OUT_OF_STOCK',
-                            },
-                          }))
-                        }
-                      >
-                        <option value="NONE">Not Set</option>
-                        <option value="AVAILABLE">Available</option>
-                        <option value="OUT_OF_STOCK">Out of Stock</option>
-                      </select>
-                    </div>
-                  ))}
+                <div className="check-row">
+                  <input
+                    id="is-blood-bank"
+                    type="checkbox"
+                    checked={hospitalForm.is_blood_bank}
+                    onChange={(e) => setHospitalForm({ ...hospitalForm, is_blood_bank: e.target.checked })}
+                  />
+                  <label htmlFor="is-blood-bank">This hospital operates a Blood Donation Centre (Blood Bank)</label>
                 </div>
+
+                {hospitalForm.is_blood_bank && (
+                  <div className="admin-blood-form-grid">
+                    {ALL_BLOOD_GROUPS.map((bg) => {
+                      const cfg = hospitalForm.blood_groups[bg] || { enabled: false, price_per_litre: '1200' }
+                      return (
+                        <div key={bg} className="admin-blood-form-item-col">
+                          <label className="check-row" style={{ margin: 0, cursor: 'pointer' }}>
+                            <input
+                              type="checkbox"
+                              checked={cfg.enabled}
+                              onChange={(e) =>
+                                setHospitalForm((prev) => ({
+                                  ...prev,
+                                  blood_groups: {
+                                    ...prev.blood_groups,
+                                    [bg]: { ...cfg, enabled: e.target.checked },
+                                  },
+                                }))
+                              }
+                            />
+                            <strong>{bg}</strong>
+                          </label>
+                          {cfg.enabled && (
+                            <div className="blood-units-row">
+                              <span>₹ / L</span>
+                              <input
+                                type="number"
+                                min={0}
+                                step="50"
+                                aria-label={`${bg} price per litre`}
+                                value={cfg.price_per_litre}
+                                onChange={(e) =>
+                                  setHospitalForm((prev) => ({
+                                    ...prev,
+                                    blood_groups: {
+                                      ...prev.blood_groups,
+                                      [bg]: { ...cfg, price_per_litre: e.target.value },
+                                    },
+                                  }))
+                                }
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
 
                 <div className="check-row" style={{ marginTop: 12 }}>
                   <input
@@ -1019,32 +1059,66 @@ export function AdminPortalPage() {
                 </div>
 
                 <div className="form-section-title">
-                  <FiDroplet size={16} /> Blood Bank Availability Setup
+                  <FiDroplet size={16} /> Blood Donating Type Hospital
                 </div>
-                <div className="admin-blood-form-grid">
-                  {ALL_BLOOD_GROUPS.map((bg) => (
-                    <div key={bg} className="admin-blood-form-item">
-                      <strong>{bg}</strong>
-                      <select
-                        aria-label={`Blood group ${bg} availability`}
-                        value={hospitalForm.blood_groups[bg] || 'NONE'}
-                        onChange={(e) =>
-                          setHospitalForm((prev) => ({
-                            ...prev,
-                            blood_groups: {
-                              ...prev.blood_groups,
-                              [bg]: e.target.value as 'NONE' | 'AVAILABLE' | 'OUT_OF_STOCK',
-                            },
-                          }))
-                        }
-                      >
-                        <option value="NONE">Not Set</option>
-                        <option value="AVAILABLE">Available</option>
-                        <option value="OUT_OF_STOCK">Out of Stock</option>
-                      </select>
-                    </div>
-                  ))}
+                <div className="check-row">
+                  <input
+                    id="is-blood-bank"
+                    type="checkbox"
+                    checked={hospitalForm.is_blood_bank}
+                    onChange={(e) => setHospitalForm({ ...hospitalForm, is_blood_bank: e.target.checked })}
+                  />
+                  <label htmlFor="is-blood-bank">This hospital operates a Blood Donation Centre (Blood Bank)</label>
                 </div>
+
+                {hospitalForm.is_blood_bank && (
+                  <div className="admin-blood-form-grid">
+                    {ALL_BLOOD_GROUPS.map((bg) => {
+                      const cfg = hospitalForm.blood_groups[bg] || { enabled: false, price_per_litre: '1200' }
+                      return (
+                        <div key={bg} className="admin-blood-form-item-col">
+                          <label className="check-row" style={{ margin: 0, cursor: 'pointer' }}>
+                            <input
+                              type="checkbox"
+                              checked={cfg.enabled}
+                              onChange={(e) =>
+                                setHospitalForm((prev) => ({
+                                  ...prev,
+                                  blood_groups: {
+                                    ...prev.blood_groups,
+                                    [bg]: { ...cfg, enabled: e.target.checked },
+                                  },
+                                }))
+                              }
+                            />
+                            <strong>{bg}</strong>
+                          </label>
+                          {cfg.enabled && (
+                            <div className="blood-units-row">
+                              <span>₹ / L</span>
+                              <input
+                                type="number"
+                                min={0}
+                                step="50"
+                                aria-label={`${bg} price per litre`}
+                                value={cfg.price_per_litre}
+                                onChange={(e) =>
+                                  setHospitalForm((prev) => ({
+                                    ...prev,
+                                    blood_groups: {
+                                      ...prev.blood_groups,
+                                      [bg]: { ...cfg, price_per_litre: e.target.value },
+                                    },
+                                  }))
+                                }
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
 
                 <div className="check-row" style={{ marginTop: 12 }}>
                   <input
@@ -1310,8 +1384,8 @@ export function AdminPortalPage() {
                   <FiDroplet size={20} />
                 </span>
                 <div>
-                  <h2>Manage Hospital Blood Group Stock</h2>
-                  <p>Select a hospital to add or update Available and Out of Stock blood groups.</p>
+                  <h2>Blood Donation Hospitals &amp; Blood Groups</h2>
+                  <p>Mark whether a hospital is a Blood Donating Hospital, add supported blood groups, and set price per litre (₹ / L).</p>
                 </div>
               </div>
 
@@ -1323,7 +1397,7 @@ export function AdminPortalPage() {
               >
                 {sqlHospitals.map((h) => (
                   <option key={h.id} value={h.id}>
-                    {h.hospital_name} ({h.city})
+                    {h.hospital_name} ({h.city}) {h.is_blood_bank ? '· Blood Bank' : ''}
                   </option>
                 ))}
               </select>
@@ -1332,8 +1406,10 @@ export function AdminPortalPage() {
             {selectedBloodHospitalId && (
               <div style={{ marginTop: 16 }}>
                 <BloodInventoryManager
+                  mode="admin"
                   hospitalId={selectedBloodHospitalId}
                   hospitalName={sqlHospitals.find((h) => h.id === selectedBloodHospitalId)?.hospital_name}
+                  isBloodBank={Boolean(sqlHospitals.find((h) => h.id === selectedBloodHospitalId)?.is_blood_bank)}
                   inventory={sqlHospitals.find((h) => h.id === selectedBloodHospitalId)?.blood_inventory || []}
                   onUpdated={triggerRefresh}
                 />

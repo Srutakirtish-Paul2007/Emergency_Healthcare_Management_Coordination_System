@@ -3,17 +3,35 @@ const bloodBankService = require('../services/blood_bank.service');
 
 const bloodInventoryItemSchema = z.object({
   blood_group: z.enum(bloodBankService.BLOOD_GROUPS),
-  status: z.enum(['AVAILABLE', 'OUT_OF_STOCK']).default('AVAILABLE'),
+  status: z
+    .string()
+    .transform((v) => v.toUpperCase())
+    .pipe(z.enum(bloodBankService.INVENTORY_STATUSES))
+    .optional()
+    .default('AVAILABLE'),
   units_available: z.coerce.number().int().min(0).max(9999).optional().default(1),
+  price_per_litre: z.coerce.number().min(0).max(1000000).optional().default(0),
 });
 
 const updateInventorySchema = z.object({
   items: z.array(bloodInventoryItemSchema).min(1, 'At least one blood group item is required'),
 });
 
+const updateBloodBankTypeSchema = z.object({
+  is_blood_bank: z.boolean(),
+});
+
+const updateStatusOnlySchema = z.object({
+  status: z
+    .string()
+    .transform((v) => v.toUpperCase())
+    .pipe(z.enum(bloodBankService.INVENTORY_STATUSES)),
+});
+
 const createBloodBookingSchema = z.object({
   hospital_id: z.coerce.number().int().positive('Please select a blood donation centre'),
   blood_group: z.enum(bloodBankService.BLOOD_GROUPS),
+  confirm_blood_group: z.enum(bloodBankService.BLOOD_GROUPS),
   patient_name: z.string().trim().min(1, 'Patient name is required').max(200),
   contact_person_name: z.string().trim().min(1, 'Contact person name is required').max(150),
   contact_person_phone: z.string().trim().min(5, 'Contact person phone is required').max(30),
@@ -42,6 +60,35 @@ const getBloodCentres = async (_req, res) => {
   }
 };
 
+const updateHospitalBloodBankType = async (req, res) => {
+  try {
+    const hospitalId = Number(req.params.hospitalId);
+    if (!Number.isInteger(hospitalId) || hospitalId <= 0) {
+      return res.status(400).json({ message: 'Invalid hospital ID' });
+    }
+
+    const parsed = updateBloodBankTypeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ message: 'is_blood_bank boolean is required' });
+    }
+
+    const hospital = await bloodBankService.setHospitalBloodBankStatus(hospitalId, parsed.data.is_blood_bank);
+    if (!hospital) {
+      return res.status(404).json({ message: 'Hospital not found' });
+    }
+
+    return res.status(200).json({
+      message: hospital.is_blood_bank
+        ? `${hospital.hospital_name} enabled as a Blood Donating Hospital`
+        : `${hospital.hospital_name} removed from Blood Donating Hospitals`,
+      hospital,
+    });
+  } catch (err) {
+    console.error('[BLOOD_BANK] updateHospitalBloodBankType error:', err);
+    return res.status(err.statusCode || 500).json({ message: err.message });
+  }
+};
+
 const updateHospitalBloodInventory = async (req, res) => {
   try {
     const hospitalId = Number(req.params.hospitalId);
@@ -65,11 +112,41 @@ const updateHospitalBloodInventory = async (req, res) => {
 
     const inventory = await bloodBankService.upsertHospitalBloodInventory(hospitalId, parsed.data.items);
     return res.status(200).json({
-      message: 'Blood group inventory updated successfully',
+      message: 'Blood groups and pricing updated successfully',
       inventory,
     });
   } catch (err) {
     console.error('[BLOOD_BANK] updateHospitalBloodInventory error:', err);
+    return res.status(err.statusCode || 500).json({ message: err.message });
+  }
+};
+
+const updateHospitalBloodStatus = async (req, res) => {
+  try {
+    const hospitalId = Number(req.params.hospitalId);
+    const bloodGroup = decodeURIComponent(req.params.bloodGroup || '');
+    if (!Number.isInteger(hospitalId) || hospitalId <= 0 || !bloodGroup) {
+      return res.status(400).json({ message: 'Invalid hospital ID or blood group' });
+    }
+
+    const parsed = updateStatusOnlySchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        message: 'Valid status required (AVAILABLE, LIMITED_STOCK, FEW_STOCK_LEFT, or EMPTY)',
+      });
+    }
+
+    const updated = await bloodBankService.updateHospitalBloodGroupStatus(
+      hospitalId,
+      bloodGroup,
+      parsed.data.status
+    );
+    return res.status(200).json({
+      message: `${updated.blood_group} status updated to ${updated.status}`,
+      item: updated,
+    });
+  } catch (err) {
+    console.error('[BLOOD_BANK] updateHospitalBloodStatus error:', err);
     return res.status(err.statusCode || 500).json({ message: err.message });
   }
 };
@@ -98,8 +175,14 @@ const createBloodBooking = async (req, res) => {
     const parsed = createBloodBookingSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({
-        message: 'Please fill in all required blood booking fields and attach a prescription photo.',
+        message: 'Please fill in all required blood booking fields, confirm the blood group, and attach a prescription photo.',
         errors: parsed.error.flatten().fieldErrors,
+      });
+    }
+
+    if (parsed.data.blood_group !== parsed.data.confirm_blood_group) {
+      return res.status(400).json({
+        message: 'Confirmed blood group must match the selected blood group.',
       });
     }
 
@@ -208,7 +291,9 @@ const viewBookingPrescription = async (req, res) => {
 
 module.exports = {
   getBloodCentres,
+  updateHospitalBloodBankType,
   updateHospitalBloodInventory,
+  updateHospitalBloodStatus,
   deleteHospitalBloodGroup,
   createBloodBooking,
   getBloodBookings,

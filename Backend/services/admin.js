@@ -2,13 +2,17 @@ const db=require('../connection');
 const {
     ensureBloodBankSchema,
     upsertHospitalBloodInventory,
+    normalizeInventoryStatus,
 } = require('./blood_bank.service');
 
 const hospital=async(data)=>
 {
     const { blood_groups, ...hospitalData } = data;
-    const [value]=await db('hospitals').insert(hospitalData).returning(['id','hospital_name','address','city','phone_no','latitude','longitude','total_beds']);
-    if (Array.isArray(blood_groups) && blood_groups.length > 0 && value?.id) {
+    if (Array.isArray(blood_groups) && blood_groups.length > 0) {
+        hospitalData.is_blood_bank = true;
+    }
+    const [value]=await db('hospitals').insert(hospitalData).returning(['id','hospital_name','address','city','phone_no','latitude','longitude','total_beds','is_blood_bank']);
+    if (hospitalData.is_blood_bank && Array.isArray(blood_groups) && blood_groups.length > 0 && value?.id) {
         await upsertHospitalBloodInventory(value.id, blood_groups);
     }
     return value;
@@ -37,13 +41,19 @@ const getAllHospitals = async () => {
     await ensureBloodBankSchema();
     const [hospitals, inventory] = await Promise.all([
         db('hospitals').select('*').orderBy('id', 'desc'),
-        db('hospital_blood_inventory').select('id', 'hospital_id', 'blood_group', 'status', 'units_available', 'updated_at').orderBy('blood_group', 'asc'),
+        db('hospital_blood_inventory')
+            .select('id', 'hospital_id', 'blood_group', 'status', 'units_available', 'price_per_litre', 'updated_at')
+            .orderBy('blood_group', 'asc'),
     ]);
 
     const invMap = new Map();
     for (const row of inventory) {
         if (!invMap.has(row.hospital_id)) invMap.set(row.hospital_id, []);
-        invMap.get(row.hospital_id).push(row);
+        invMap.get(row.hospital_id).push({
+            ...row,
+            status: normalizeInventoryStatus(row.status),
+            price_per_litre: Number(row.price_per_litre || 0),
+        });
     }
 
     return hospitals.map((h) => ({
