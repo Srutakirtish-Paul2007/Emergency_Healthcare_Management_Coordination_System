@@ -10,46 +10,57 @@ const base = {
   pool: { min: 2, max: 10 },
 };
 
-const getDevelopmentConnection = () => {
-  if (!process.env.DB_HOST && process.env.DATABASE_URL) {
-    return { connectionString: process.env.DATABASE_URL };
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
+
+const isLocalHost = (host) => LOCAL_HOSTS.has(String(host || '').trim().toLowerCase());
+
+const isLocalConnectionString = (connectionString) => {
+  try {
+    return isLocalHost(new URL(connectionString).hostname);
+  } catch {
+    return false;
   }
-  return {
-    host: process.env.DB_HOST,
-    port: process.env.DB_PORT,
-    user: process.env.DB_USER,
-    password: process.env.DB_PASSWORD,
-    database: process.env.DB_NAME,
-  };
 };
 
-const getProductionConnection = () => {
-  if (process.env.DATABASE_URL && (!process.env.DB_HOST || process.env.DB_HOST === 'localhost')) {
-    return {
-      connectionString: process.env.DATABASE_URL,
-      ssl: { rejectUnauthorized: false }, // most hosted PostgreSQL services require SSL
-    };
+/**
+ * Prefer DATABASE_URL whenever set so hosted environments (e.g. Render + Neon)
+ * cannot be silently overridden by a stale DB_HOST variable.
+ */
+const buildConnection = (requireRemoteSsl) => {
+  const connectionString = (process.env.DATABASE_URL || '').trim();
+  if (connectionString) {
+    const useSsl = !isLocalConnectionString(connectionString);
+    return useSsl
+      ? { connectionString, ssl: { rejectUnauthorized: false } }
+      : { connectionString };
   }
-  return {
-    host: process.env.DB_HOST,
+
+  const host = process.env.DB_HOST;
+  const baseConnection = {
+    host,
     port: process.env.DB_PORT,
     user: process.env.DB_USER,
     password: process.env.DB_PASSWORD,
     database: process.env.DB_NAME,
-    ssl: { rejectUnauthorized: false }, // most hosted PostgreSQL services require SSL
   };
+
+  if (requireRemoteSsl || (host && !isLocalHost(host))) {
+    return { ...baseConnection, ssl: { rejectUnauthorized: false } };
+  }
+
+  return baseConnection;
 };
 
 const variable = {
   development: {
     ...base,
-    connection: getDevelopmentConnection(),
+    connection: buildConnection(false),
   },
 
   production: {
     ...base,
     pool: { min: 0, max: 10 },
-    connection: getProductionConnection(),
+    connection: buildConnection(true),
   },
 };
 
