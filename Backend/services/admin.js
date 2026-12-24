@@ -88,6 +88,82 @@ const getAllPatients = async () => {
         .orderBy('patients.id', 'desc');
 };
 
+const deleteHospitalById = async (hospitalId) => {
+    return db.transaction(async (trx) => {
+        const existing = await trx('hospitals').where({ id: hospitalId }).first();
+        if (!existing) return null;
+
+        if (await trx.schema.hasTable('ipd_admissions')) {
+            await trx('ipd_admissions').where({ hospital_id: hospitalId }).del();
+        }
+
+        const patientRows = await trx('patients').where({ hospital_id: hospitalId }).select('id');
+        const patientIds = patientRows.map((p) => p.id);
+        if (patientIds.length > 0) {
+            if (await trx.schema.hasTable('emergency_requests')) {
+                await trx('emergency_requests').whereIn('patient_id', patientIds).del();
+            }
+            await trx('patients').whereIn('id', patientIds).del();
+        }
+
+        await trx('doctors').where({ hospital_id: hospitalId }).del();
+        await trx('hospitals').where({ id: hospitalId }).del();
+        return existing;
+    });
+};
+
+const deleteDoctorById = async (doctorId) => {
+    return db.transaction(async (trx) => {
+        const existing = await trx('doctors').where({ id: doctorId }).first();
+        if (!existing) return null;
+
+        if (await trx.schema.hasColumn('patients', 'doctor_id')) {
+            await trx('patients').where({ doctor_id: doctorId }).update({ doctor_id: null });
+        }
+
+        await trx('doctors').where({ id: doctorId }).del();
+        return existing;
+    });
+};
+
+const deleteAmbulanceById = async (ambulanceId) => {
+    return db.transaction(async (trx) => {
+        const existing = await trx('ambulances').where({ id: ambulanceId }).first();
+        if (!existing) return null;
+
+        await trx('ambulances').where({ id: ambulanceId }).del();
+        return existing;
+    });
+};
+
+const deleteUserById = async (userId) => {
+    return db.transaction(async (trx) => {
+        const existing = await trx('users')
+            .where({ id: userId })
+            .select('id', 'name', 'email', 'role')
+            .first();
+        if (!existing) return null;
+
+        const docRows = await trx('doctors').where({ user_id: userId }).select('id');
+        const docIds = docRows.map((d) => d.id);
+        if (docIds.length > 0 && (await trx.schema.hasColumn('patients', 'doctor_id'))) {
+            await trx('patients').whereIn('doctor_id', docIds).update({ doctor_id: null });
+        }
+
+        const createdPatients = await trx('patients').where({ created_by: userId }).select('id');
+        const patientIds = createdPatients.map((p) => p.id);
+        if (patientIds.length > 0) {
+            if (await trx.schema.hasTable('emergency_requests')) {
+                await trx('emergency_requests').whereIn('patient_id', patientIds).del();
+            }
+            await trx('patients').whereIn('id', patientIds).del();
+        }
+
+        await trx('users').where({ id: userId }).del();
+        return existing;
+    });
+};
+
 module.exports={
     hospital,
     doctor,
@@ -97,5 +173,9 @@ module.exports={
     getAllDoctors,
     getAllAmbulances,
     getAllPatients,
+    deleteHospitalById,
+    deleteDoctorById,
+    deleteAmbulanceById,
+    deleteUserById,
 };
 

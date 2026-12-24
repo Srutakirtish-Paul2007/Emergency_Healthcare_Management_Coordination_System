@@ -8,6 +8,10 @@ const {
     getAllDoctors,
     getAllAmbulances,
     getAllPatients,
+    deleteHospitalById,
+    deleteDoctorById,
+    deleteAmbulanceById,
+    deleteUserById,
 } = require('../services/admin');
 
 const hospitalCreateSchema = z.object({
@@ -154,6 +158,67 @@ const get_patients = async (req, res) => {
     }
 };
 
+const idParamSchema = z.coerce.number().int().positive();
+
+const createDeleteHandler = ({ deleteById, entityName, onBeforeDelete }) => async (req, res) => {
+    try {
+        const parsedId = idParamSchema.safeParse(req.params.id);
+        if (!parsedId.success) {
+            return res.status(400).json({ message: `Invalid ${entityName} ID` });
+        }
+
+        const id = parsedId.data;
+        if (onBeforeDelete) {
+            const rejection = onBeforeDelete(req, id);
+            if (rejection) {
+                return res.status(rejection.status).json({ message: rejection.message });
+            }
+        }
+
+        const deleted = await deleteById(id);
+        if (!deleted) {
+            return res.status(404).json({ message: `${entityName} not found` });
+        }
+
+        return res.status(200).json({
+            message: `${entityName} deleted permanently`,
+            deleted,
+        });
+    } catch (err) {
+        console.error(`Error deleting ${entityName.toLowerCase()}:`, err);
+        return res.status(500).json({ message: err.message });
+    }
+};
+
+const delete_hospital = createDeleteHandler({
+    deleteById: deleteHospitalById,
+    entityName: 'Hospital',
+});
+
+const delete_doctor = createDeleteHandler({
+    deleteById: deleteDoctorById,
+    entityName: 'Doctor',
+});
+
+const delete_ambulance = createDeleteHandler({
+    deleteById: deleteAmbulanceById,
+    entityName: 'Ambulance',
+});
+
+const delete_user = createDeleteHandler({
+    deleteById: deleteUserById,
+    entityName: 'User',
+    onBeforeDelete: (req, id) => {
+        if (req.user && Number(req.user.id) === id) {
+            return {
+                status: 400,
+                message: 'You cannot delete your own active admin account',
+            };
+        }
+        return null;
+    },
+});
+
 module.exports = {
     add,
     add_doctors,
@@ -163,4 +228,8 @@ module.exports = {
     get_doctors,
     get_ambulances,
     get_patients,
+    delete_hospital,
+    delete_doctor,
+    delete_ambulance,
+    delete_user,
 };

@@ -10,10 +10,14 @@ const {
     get_doctors,
     get_ambulances,
     get_patients,
+    delete_hospital,
+    delete_doctor,
+    delete_ambulance,
+    delete_user,
 } = require('../controllers/admin');
 
 const { booking } = require('../controllers/booking');
-const { auth } = require('../middlewares/auth');
+const { auth, requireRoles } = require('../middlewares/auth');
 const {
     getDoctorQueue,
     callPatient,
@@ -48,6 +52,12 @@ router.get('/admin/hospitals', get_hospitals);
 router.get('/admin/doctors', get_doctors);
 router.get('/admin/ambulances', get_ambulances);
 router.get('/admin/patients', get_patients);
+
+// DELETE routes (admin only) for permanent removal of entered records
+router.delete('/admin/hospitals/:id', auth, requireRoles('admin'), delete_hospital);
+router.delete('/admin/doctors/:id', auth, requireRoles('admin'), delete_doctor);
+router.delete('/admin/ambulances/:id', auth, requireRoles('admin'), delete_ambulance);
+router.delete('/admin/users/:id', auth, requireRoles('admin'), delete_user);
 
 
 //User Booking OPD Doctor

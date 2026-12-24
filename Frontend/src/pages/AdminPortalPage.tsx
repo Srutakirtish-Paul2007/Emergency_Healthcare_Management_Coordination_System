@@ -12,6 +12,7 @@ import {
   FiRefreshCw,
   FiSearch,
   FiShield,
+  FiTrash2,
   FiTruck,
   FiUser,
   FiUserCheck,
@@ -20,10 +21,12 @@ import {
 import { Link, useLocation } from 'react-router-dom'
 import { api, getApiError } from '../api/client'
 import { getAuthToken } from '../context/authStorage'
+import { useAuth } from '../hooks/useAuth'
 import { useSocket } from '../hooks/useSocket'
 
 type AdminTab = 'hospitals' | 'doctors' | 'ambulances' | 'users'
 type RoleDirectoryTab = 'all' | 'hospital' | 'doctor' | 'driver' | 'user' | 'admin'
+type DeletableResource = 'hospitals' | 'doctors' | 'ambulances' | 'users'
 
 // SQL Record Types
 type UserRecord = {
@@ -189,6 +192,8 @@ function getTabFromLocation(pathname: string, search: string): AdminTab {
 }
 
 export function AdminPortalPage() {
+  const { user } = useAuth()
+  const isAdmin = user?.role === 'admin'
   const location = useLocation()
   const [selectedTab, setSelectedTab] = useState<AdminTab | null>(null)
   const activeTab: AdminTab = selectedTab ?? getTabFromLocation(location.pathname, location.search)
@@ -214,6 +219,12 @@ export function AdminPortalPage() {
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState<{
+    resource: DeletableResource
+    id: number
+    label: string
+  } | null>(null)
+  const [deletingKey, setDeletingKey] = useState<string | null>(null)
 
   // Search filter
   const [directorySearch, setDirectorySearch] = useState('')
@@ -408,6 +419,83 @@ export function AdminPortalPage() {
     } finally {
       setIsSubmitting(false)
     }
+  }
+
+  async function handleDeleteRecord(resource: DeletableResource, id: number, label: string) {
+    resetMessages()
+    const key = `${resource}-${id}`
+    setDeletingKey(key)
+    const token = getAuthToken()
+    try {
+      const { data } = await api.delete<{ message?: string }>(`/api/admin/${resource}/${id}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      })
+
+      if (resource === 'hospitals') {
+        setSqlHospitals((prev) => prev.filter((item) => item.id !== id))
+      } else if (resource === 'doctors') {
+        setSqlDoctors((prev) => prev.filter((item) => item.id !== id))
+      } else if (resource === 'ambulances') {
+        setSqlAmbulances((prev) => prev.filter((item) => item.id !== id))
+      } else if (resource === 'users') {
+        setSqlUsers((prev) => prev.filter((item) => item.id !== id))
+      }
+
+      setConfirmDelete(null)
+      setSuccess(data.message || `${label} deleted permanently.`)
+      triggerRefresh()
+    } catch (err) {
+      setError(getApiError(err))
+    } finally {
+      setDeletingKey(null)
+    }
+  }
+
+  function renderDeleteControl(resource: DeletableResource, id: number, label: string, disabled?: boolean) {
+    if (!isAdmin) return null
+    const key = `${resource}-${id}`
+    const isConfirming = confirmDelete?.resource === resource && confirmDelete.id === id
+    const isDeleting = deletingKey === key
+
+    if (isConfirming) {
+      return (
+        <span className="delete-confirm-group">
+          <button
+            type="button"
+            className="button-delete-confirm"
+            disabled={isDeleting}
+            onClick={() => void handleDeleteRecord(resource, id, label)}
+          >
+            {isDeleting ? 'Deleting...' : 'Confirm'}
+          </button>
+          <button
+            type="button"
+            className="button-delete-cancel"
+            disabled={isDeleting}
+            onClick={() => setConfirmDelete(null)}
+          >
+            Cancel
+          </button>
+        </span>
+      )
+    }
+
+    return (
+      <button
+        type="button"
+        className="button-delete-small"
+        disabled={disabled || deletingKey !== null}
+        title={disabled ? 'Active admin account cannot be deleted' : `Permanently delete ${label}`}
+        aria-label={`Delete ${label}`}
+        onClick={() => {
+          resetMessages()
+          setConfirmDelete({ resource, id, label })
+        }}
+      >
+        <FiTrash2 size={13} />
+        <span>Delete</span>
+      </button>
+    )
   }
 
   // Filter query
@@ -729,7 +817,10 @@ export function AdminPortalPage() {
                       <strong>{h.hospital_name}</strong>
                       <small>{h.city} · {h.total_beds} Beds ({h.available_beds} Available · {h.icu_beds_available} ICU)</small>
                     </div>
-                    {h.has_emergency_unit && <span className="tag-emergency">ER</span>}
+                    <span className="recent-item-actions">
+                      {h.has_emergency_unit && <span className="tag-emergency">ER</span>}
+                      {renderDeleteControl('hospitals', h.id, h.hospital_name)}
+                    </span>
                   </li>
                 ))}
                 {sqlHospitals.length === 0 && !isLoadingSql && (
@@ -882,8 +973,11 @@ export function AdminPortalPage() {
                         {doc.specialization} · ₹{doc.fees} · {doc.hospital_name || `Hospital #${doc.hospital_id}`}
                       </small>
                     </div>
-                    <span className={`status-pill ${doc.is_available ? 'online' : 'busy'}`}>
-                      {doc.is_available ? 'Available' : 'Off-Duty'}
+                    <span className="recent-item-actions">
+                      <span className={`status-pill ${doc.is_available ? 'online' : 'busy'}`}>
+                        {doc.is_available ? 'Available' : 'Off-Duty'}
+                      </span>
+                      {renderDeleteControl('doctors', doc.id, doc.doctors_name)}
                     </span>
                   </li>
                 ))}
@@ -1062,8 +1156,11 @@ export function AdminPortalPage() {
                         {amb.type.toUpperCase()} · Driver: {amb.driver_name || `User #${amb.driver_id}`}
                       </small>
                     </div>
-                    <span className={`status-pill ${amb.status === 'available' ? 'online' : 'busy'}`}>
-                      {amb.status}
+                    <span className="recent-item-actions">
+                      <span className={`status-pill ${amb.status === 'available' ? 'online' : 'busy'}`}>
+                        {amb.status}
+                      </span>
+                      {renderDeleteControl('ambulances', amb.id, amb.vehicle_number)}
                     </span>
                   </li>
                 ))}
@@ -1266,6 +1363,7 @@ export function AdminPortalPage() {
                       <th>ICU Units</th>
                       <th>ER Service</th>
                       <th>Status</th>
+                      {isAdmin && <th>Actions</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -1312,11 +1410,12 @@ export function AdminPortalPage() {
                             {h.is_active ? 'Active' : 'Inactive'}
                           </span>
                         </td>
+                        {isAdmin && <td>{renderDeleteControl('hospitals', h.id, h.hospital_name)}</td>}
                       </tr>
                     ))}
                     {filteredHospitals.length === 0 && (
                       <tr>
-                        <td colSpan={8} className="empty-table-cell">
+                        <td colSpan={isAdmin ? 9 : 8} className="empty-table-cell">
                           No hospital facilities found in database. Use the "Hospitals" tab to register one.
                         </td>
                       </tr>
@@ -1340,6 +1439,7 @@ export function AdminPortalPage() {
                           <th>Email</th>
                           <th>Phone</th>
                           <th>Role</th>
+                          {isAdmin && <th>Actions</th>}
                         </tr>
                       </thead>
                       <tbody>
@@ -1350,6 +1450,7 @@ export function AdminPortalPage() {
                             <td>{u.email}</td>
                             <td>{u.phone_number}</td>
                             <td><span className="role-chip role-hospital">Hospital Staff</span></td>
+                            {isAdmin && <td>{renderDeleteControl('users', u.id, u.name, user?.id === u.id)}</td>}
                           </tr>
                         ))}
                       </tbody>
@@ -1387,6 +1488,7 @@ export function AdminPortalPage() {
                       <th>Contact Phone</th>
                       <th>Doctor Fee</th>
                       <th>Duty Availability</th>
+                      {isAdmin && <th>Actions</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -1428,12 +1530,13 @@ export function AdminPortalPage() {
                               {doc.is_available ? '● On-Duty Available' : '○ Off-Duty'}
                             </span>
                           </td>
+                          {isAdmin && <td>{renderDeleteControl('doctors', doc.id, doc.doctors_name)}</td>}
                         </tr>
                       )
                     })}
                     {filteredDoctors.length === 0 && (
                       <tr>
-                        <td colSpan={8} className="empty-table-cell">
+                        <td colSpan={isAdmin ? 9 : 8} className="empty-table-cell">
                           No doctors found in database. Use the "Doctors & Staff" tab to assign one.
                         </td>
                       </tr>
@@ -1472,6 +1575,7 @@ export function AdminPortalPage() {
                       <th>Base Hospital</th>
                       <th>Current GPS</th>
                       <th>Fleet Status</th>
+                      {isAdmin && <th>Actions</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -1516,12 +1620,13 @@ export function AdminPortalPage() {
                               {amb.status.toUpperCase()}
                             </span>
                           </td>
+                          {isAdmin && <td>{renderDeleteControl('ambulances', amb.id, amb.vehicle_number)}</td>}
                         </tr>
                       )
                     })}
                     {filteredAmbulances.length === 0 && (
                       <tr>
-                        <td colSpan={9} className="empty-table-cell">
+                        <td colSpan={isAdmin ? 10 : 9} className="empty-table-cell">
                           No ambulance units found in database. Use the "Ambulances Fleet" tab to register one.
                         </td>
                       </tr>
@@ -1559,6 +1664,7 @@ export function AdminPortalPage() {
                       <th>Associated Patient Profile</th>
                       <th>Appointed Doctor</th>
                       <th>Status</th>
+                      {isAdmin && <th>Actions</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -1603,12 +1709,13 @@ export function AdminPortalPage() {
                               {u.is_active ? 'Active' : 'Inactive'}
                             </span>
                           </td>
+                          {isAdmin && <td>{renderDeleteControl('users', u.id, u.name, user?.id === u.id)}</td>}
                         </tr>
                       )
                     })}
                     {patientUsers.length === 0 && (
                       <tr>
-                        <td colSpan={8} className="empty-table-cell">
+                        <td colSpan={isAdmin ? 9 : 8} className="empty-table-cell">
                           No users with role "user" found in database.
                         </td>
                       </tr>
@@ -1644,6 +1751,7 @@ export function AdminPortalPage() {
                       <th>Phone Number</th>
                       <th>Permissions</th>
                       <th>Account Status</th>
+                      {isAdmin && <th>Actions</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -1666,11 +1774,12 @@ export function AdminPortalPage() {
                             <FiCheckCircle size={13} /> Verified
                           </span>
                         </td>
+                        {isAdmin && <td>{renderDeleteControl('users', u.id, u.name, user?.id === u.id)}</td>}
                       </tr>
                     ))}
                     {adminUsers.length === 0 && (
                       <tr>
-                        <td colSpan={6} className="empty-table-cell">
+                        <td colSpan={isAdmin ? 7 : 6} className="empty-table-cell">
                           No admin accounts found in database.
                         </td>
                       </tr>
